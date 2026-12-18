@@ -1,0 +1,40 @@
+{
+  "archivo": "categorias",
+  "tienda": "SaborAndino",
+  "actualizado": "2026-12-18",
+  "regla": "Cada producto de productos.json pertenece a exactamente una categoría (campo 'categoria'). El campo 'orden' define la vista del sidebar en Streamlit.",
+  "categorias": [
+    {
+      "id": "especias",
+      "nombre": "Especias y Sazonadores",
+      "emoji": "🌶️",
+      "orden": 1,
+      "descripcion": "Condimentos, hierbas y sazonadores que dan sabor a la cocina ecuatoriana. El alma de SaborAndino.",
+      "productos_ids": ["esp_001", "esp_002", "esp_003", "esp_004", "esp_005", "esp_006", "esp_007", "esp_008", "esp_009", "esp_010", "esp_011", "esp_012", "esp_013", "esp_014", "esp_015", "esp_016", "esp_017", "esp_018"]
+    },
+    {
+      "id": "viveres",
+      "nombre": "Víveres y Abarrotes",
+      "emoji": "🌾",
+      "orden": 2,
+      "descripcion": "Básicos de la despensa: granos, aceite, azúcar y harina. Rotación diaria de la tienda.",
+      "productos_ids": ["viv_001", "viv_002", "viv_003", "viv_004", "viv_005", "viv_006", "viv_007", "viv_008", "viv_009", "viv_010"]
+    },
+    {
+      "id": "carnes",
+      "nombre": "Carnes y Proteínas",
+      "emoji": "🥩",
+      "orden": 3,
+      "descripcion": "Pollo, res y cerdo por libra. Cortes para el diario y para las cenas de fiesta.",
+      "productos_ids": ["car_001", "car_002", "car_003", "car_004", "car_005", "car_006", "car_007", "car_008", "car_009", "car_010"]
+    },
+    {
+      "id": "lacteos",
+      "nombre": "Lácteos y Quesos",
+      "emoji": "🧀",
+      "orden": 4,
+      "descripcion": "Leche, quesos, yogures y crema. Para postres, dips y el desayuno de las fiestas.",
+      "productos_ids": ["lac_001", "lac_002", "lac_003", "lac_004", "lac_005", "lac_006", "lac_007", "lac_008"]
+    }
+  ]
+}
