@@ -24,7 +24,7 @@ python -m pytest -q
 streamlit run app.py
 ```
 
-Salida esperada de las pruebas: `84 passed, 1 skipped` (la saltada
+Salida esperada de las pruebas: `97 passed, 1 skipped` (la saltada
 es la llamada real al modelo, apagada salvo aprobación expresa).
 Las capturas de la pantalla están en `docs/capturas/`.
 
@@ -69,13 +69,18 @@ calcula con `Decimal` y se muestra siempre como `$X.XX`.
   `responder_plantilla`, `atender_mensaje` y `redactar_respuesta`
   verificada contra el total exacto, con plantilla fija de respaldo.
 - `app.py` y `src/sazon/ui/`: pantalla Streamlit con chat estilo
-  WhatsApp y pizarra de precios (claro/oscuro, español/inglés).
+  WhatsApp y pizarra de precios (oscuro por defecto para escenario,
+  claro con `APP_THEME_DEFAULT=light`; español/inglés).
   Lógica pura en `ui/logica.py` y estilos en `ui/estilos.py`;
   iconos solo los de presentación necesarios en el frontend
   (bandera, avatar y el emoji que trae el dato de cada categoría),
   ninguno en la lógica. Incluye fondo ilustrado de la tienda
   (`assets/fondo_tienda.webp`), venta sugerida con botón
   "+ Agregar" y envío del pedido por WhatsApp (`wa.me`).
+- `agent/`: agente para ASI:One con el Chat Protocol (acuse
+  inmediato y plazo de 15 s). El manejador es lógica pura local;
+  el registro en Agentverse espera aprobación (dirección en blanco
+  en `docs/trazabilidad/T05_agente.md`).
 - `data/raw/`: catálogo de referencia (46 productos, 16 recetas,
   4 categorías). No editar a mano desde el código.
 - `docs/trazabilidad/`: registro de cada tarea (T00, T01...), con las
@@ -83,7 +88,8 @@ calcula con `Decimal` y se muestra siempre como `$X.XX`.
 
 ## Qué falta
 
-Agente para ASI:One (P05), telemetría y evaluación (P06) y
-publicación (P07). La pantalla está construida y capturada; sus
-capturas esperan la aprobación del usuario. Tampoco se ha hecho la
-llamada real al modelo: está apagada y requiere aprobación expresa.
+Telemetría y evaluación (P06) y publicación (P07). La pantalla y el
+agente están construidos y probados en local; las capturas esperan
+la aprobación del usuario y el agente espera aprobación para
+registrarse. Tampoco se ha hecho la llamada real al modelo: está
+apagada y requiere aprobación expresa.
