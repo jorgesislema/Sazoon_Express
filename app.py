@@ -17,6 +17,7 @@ import base64
 import html
 import os
 import sys
+import time
 from pathlib import Path
 
 # Ejecutar sin instalar el paquete: ``src/`` entra en la ruta.
@@ -24,9 +25,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "src"))
 
 import streamlit as st
 
-from sazon import agregar, cargar_catalogo, confirmar_compra, crear_carrito, formato_dinero, resumen
+from sazon import (
+    agregar,
+    cargar_catalogo,
+    confirmar_compra,
+    crear_carrito,
+    formato_dinero,
+    registrar_paso,
+    registrar_pasos,
+    resumen,
+)
 from sazon.flujo import TITULOS
 from sazon.interprete import MENSAJE_BIENVENIDA
+from sazon.llm import _leer_dotenv
 from sazon.ui import estilos
 from sazon.ui.logica import (
     burbujas_confirmacion,
