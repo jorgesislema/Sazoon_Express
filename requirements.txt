@@ -1,4 +1,8 @@
-# Dependencias: Streamlit para la pantalla (P04) y pytest para las pruebas.
-# El núcleo (src/sazon) usa únicamente la biblioteca estándar de Python.
+# Dependencias: Streamlit para la pantalla (P04), uAgents para el
+# agente ASI:One (P05) y pytest para las pruebas. El núcleo
+# (src/sazon) y el manejador (agent/manejador.py) usan únicamente la
+# biblioteca estándar de Python.
 streamlit>=1.37
+uagents>=0.22.0
+uagents-core>=0.3.0
 pytest>=8
