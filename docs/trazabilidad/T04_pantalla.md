@@ -141,3 +141,19 @@ Salida real de la suite:
 ```
 
 Pendiente honesto: en celular la pizarra queda bajo el primer pantallazo (scroll normal, el marco es el mismo); la aprobación final de estas capturas sigue siendo del usuario antes de P05.
+
+## 10. Pulido final para escenario: píldoras de contraste y oscuro por defecto (2026-12-18)
+
+1. **Modo oscuro por defecto.** La pantalla arranca en oscuro (pensada para proyección): la función pura `tema_oscuro_por_defecto` en `ui/logica.py` devuelve oscuro salvo que `APP_THEME_DEFAULT=light` explícito; `.env.example` quedó en `dark`. El interruptor sigue permitiendo pasar a claro en la sesión.
+2. **Píldoras tras textos sobre la foto.** El pie "N productos en el carrito · Total: $…" y las etiquetas de los interruptores llevan píldora semitransparente (blanca `.86` con borde en claro; negra `.48` con borde claro en oscuro) para leerse proyectados. Detalle verificado inspeccionando el DOM real de Streamlit 1.66: el pie vive en `stCaptionContainer` y los interruptores en contenedores `stCheckbox` (no `stToggle`), además de darles borde y sombra porque la píldora blanca sola se fundía con el fondo claro.
+3. **Botón Enviar legible en oscuro.** Fondo blanco forzado en el botón del formulario (`stFormSubmitButton`): antes quedaba oscuro sobre oscuro al arrancar en el tema por defecto, y se corrigió en esta pasada.
+
+Pruebas: suite completa `85 passed, 1 skipped` (salida real abajo), humo `AppTest` sin cambios de comportamiento, y capturas nuevas revisadas: la primera de cada par ahora es la oscura (arranque por defecto) y en la clara se ven las píldoras del pie y de ambos interruptores.
+
+```
+.....................................s.................................. [ 83%]
+..............                                                           [100%]
+85 passed, 1 skipped in 1.25s
+```
+
+Pendiente honesto: la aprobación final de capturas sigue siendo del usuario; en hosting (P07) el tema por defecto se puede fijar también con `APP_THEME_DEFAULT=light` si el evento prefiere claro.
