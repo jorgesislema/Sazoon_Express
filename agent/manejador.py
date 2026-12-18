@@ -1,0 +1,153 @@
+"""Manejador local del agente (P05): del texto del chat a la respuesta.
+
+Puerta fina, sin lógica de negocio propia: interpreta el pedido con
+el núcleo de P03, arma el carrito con P01, calcula el total y la
+receta con P02, y responde en un solo mensaje. El plazo duro es de
+15 segundos; pasado o ante cualquier fallo del modelo, manda el
+respaldo sin IA.
+
+Sin estado entre mensajes: cada mensaje es un pedido nuevo. El
+protocolo (acuse, sobres, sesión) vive en ``agent.py``; aquí solo
+entra texto y sale texto, así se prueba localmente sin red.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from decimal import Decimal
+
+from sazon.datos import ERR_PRODUCTO, Catalogo, normalizar
+from sazon.flujo import TITULOS, confirmar_compra
+from sazon.interprete import MENSAJE_BIENVENIDA, armar_carrito, atender_mensaje, redactar_plantilla
+
+PLAZO_DEFAULT_SEGUNDOS = 15.0
+
+# Palabras típicas de un pedido en inglés, para elegir el idioma si
+# el llamador no lo indica. Con una sola coincidencia no basta.
+_PALABRAS_INGLES = {
+    "the",
+    "please",
+    "order",
+    "want",
+    "need",
+    "how",
+    "much",
+    "price",
+    "buy",
+    "rice",
+    "cumin",
+}
+
+_NO_ENTENDIDO = {
+    "es": "No encontré: ",
+    "en": "I couldn't find: ",
+}
+
+
+@dataclass
+class ResultadoAgente:
+    """La respuesta lista para enviar por el protocolo de chat."""
+
+    respuesta: str
+    modo: str = "plantilla"  # modelo | respaldo | plantilla
+    metricas: dict | None = None
+    tiempo_ms: float = 0.0
+    items: list[dict] = field(default_factory=list)
+    total: Decimal | None = None
+    receta_id: str | None = None
+    no_entendidos: list[str] = field(default_factory=list)
+    errores: list[str] = field(default_factory=list)
+
+
+def detectar_idioma(texto: str) -> str:
+    """Español salvo que el texto traiga al menos dos palabras de pedido en inglés."""
+    tokens = set(normalizar(texto or "").split())
+    return "en" if len(tokens & _PALABRAS_INGLES) >= 2 else "es"
+
+
+def procesar_mensaje(
+    texto: str,
+    catalogo: Catalogo,
+    *,
+    idioma: str | None = None,
+    plazo_segundos: float = PLAZO_DEFAULT_SEGUNDOS,
+    **kwargs_interpretar,
+) -> ResultadoAgente:
+    """Procesa un mensaje del chat y devuelve la respuesta completa.
+
+    ``kwargs_interpretar`` (``config``, ``transporte``, ``llamador``)
+    se pasa tal cual a la interpretación de P03, para inyectar un
+    modelo falso en pruebas. El texto final, con pedido válido, lo
+    arma la plantilla verificada de P03 sobre los datos de P02: en
+    el agente no hay una segunda llamada al modelo para redactar,
+    así el mensaje sale en una sola pasada y dentro del plazo.
+    """
+    inicio = time.perf_counter()
+
+    def cerrar(respuesta: str, **extra) -> ResultadoAgente:
+        tiempo_ms = round((time.perf_counter() - inicio) * 1000, 3)
+        return ResultadoAgente(respuesta=respuesta, tiempo_ms=tiempo_ms, **extra)
+
+    limpio = str(texto or "").strip()
+    idioma_efectivo = idioma or detectar_idioma(limpio)
+    if idioma_efectivo not in TITULOS:
+        raise ValueError("El idioma debe ser 'es' o 'en'.")
+
+    if not limpio:
+        return cerrar(MENSAJE_BIENVENIDA[idioma_efectivo], modo="plantilla")
+
+    restante = plazo_segundos - (time.perf_counter() - inicio)
+    atendido = atender_mensaje(
+        limpio,
+        catalogo,
+        idioma_efectivo,
+        plazo_segundos=max(restante, 0.0),
+        **kwargs_interpretar,
+    )
+
+    if atendido["tipo"] == "respuesta":
+        return cerrar(atendido["texto"], modo="plantilla")
+
+    armado = armar_carrito(catalogo, atendido["items"])
+    errores = [error["error"] for error in armado["errores"]]
+    ids_con_error = {error["producto_id"] for error in armado["errores"]}
+    items_ok = [
+        item for item in atendido["items"] if item["producto_id"] not in ids_con_error
+    ]
+
+    if not items_ok:
+        if errores:
+            respuesta = "\n".join(errores)
+        elif atendido["no_entendidos"]:
+            respuesta = ERR_PRODUCTO
+        else:
+            respuesta = MENSAJE_BIENVENIDA[idioma_efectivo]
+        return cerrar(
+            respuesta,
+            modo=atendido["modo"],
+            metricas=atendido["metricas"],
+            items=[],
+            no_entendidos=list(atendido["no_entendidos"]),
+            errores=errores,
+        )
+
+    datos = confirmar_compra(catalogo, armado["carrito"], idioma_efectivo)
+    respuesta = redactar_plantilla(datos, idioma_efectivo)
+    if errores:
+        respuesta += "\n" + "\n".join(errores)
+    if atendido["no_entendidos"]:
+        desconocidos = ", ".join(str(x) for x in atendido["no_entendidos"])
+        respuesta += f"\n{_NO_ENTENDIDO[idioma_efectivo]}{desconocidos}."
+
+    receta = datos.get("receta") or {}
+    return cerrar(
+        respuesta,
+        modo=atendido["modo"],
+        metricas=atendido["metricas"],
+        items=list(items_ok),
+        total=datos["total"],
+        receta_id=receta.get("id"),
+        no_entendidos=list(atendido["no_entendidos"]),
+        errores=errores,
+    )
