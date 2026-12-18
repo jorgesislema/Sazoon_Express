@@ -18,4 +18,5 @@ La persona o IA que sigue lee primero el ultimo archivo y luego continua.
 | T01 Núcleo de datos y precios (P01) | `T01_nucleo_datos.md` | Hecha | 2026-12-18 |
 | T02 Receta y flujo de compra (P02) | `T02_flujo_receta.md` | Hecha | 2026-12-18 |
 | T03 Modelo gratuito y respaldo (P03) | `T03_llm.md` | Hecha (corrida real NO VERIFICADA) | 2026-12-18 |
-| T04 Pantalla WhatsApp y pizarra (P04) | `T04_pantalla.md` | Hecha con tres pasadas de corrección (aprobación final del usuario pendiente) | 2026-12-18 |
+| T04 Pantalla WhatsApp y pizarra (P04) | `T04_pantalla.md` | Hecha con pulido de escenario (aprobación final del usuario pendiente) | 2026-12-18 |
+| T05 Agente ASI:One (P05) | `T05_agente.md` | Hecha en local (sin registrar; dirección en blanco) | 2026-12-18 |
