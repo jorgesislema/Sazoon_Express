@@ -58,6 +58,21 @@ from sazon.ui.logica import (
 RAIZ = Path(__file__).resolve().parent
 DATOS = RAIZ / "data" / "raw"
 
+# --- Contador de usuarios de Merry Shipmas (P06: lugar marcado, apagado) -----
+# Cuando exista clave de ingestión, desde aquí se avisará cada visita nueva
+# sin texto del cliente ni datos personales. Mientras MS_INGEST_KEY esté
+# vacío, no se hace ninguna llamada de red: el contador queda apagado.
+def _ms_ingest_key() -> str:
+    """Clave de ingestión desde el entorno o `.env`; vacía = contador apagado."""
+    return os.environ.get("MS_INGEST_KEY") or _leer_dotenv(RAIZ / ".env").get(
+        "MS_INGEST_KEY", ""
+    )
+
+
+def _registrar_usuario_ms() -> bool:
+    """Punto de conexión del contador; hoy solo devuelve si estaría activo."""
+    return bool(_ms_ingest_key().strip())
+
 st.set_page_config(page_title="Sazón Express", layout="wide")
 
 
@@ -128,12 +143,17 @@ def _enviar(texto_cliente: str) -> None:
     if not texto_cliente:
         return
     st.session_state.mensajes.append({"rol": "cliente", "texto": texto_cliente})
+    inicio = time.perf_counter()
     resultado = procesar_texto(
         texto_cliente,
         catalogo,
         st.session_state.carrito,
         _idioma_actual(),
         **_kwargs_interpretar(),
+    )
+    # Telemetría local (P06): solo paso, tiempo y modo; nunca el texto.
+    registrar_paso(
+        "interpretar_pedido", (time.perf_counter() - inicio) * 1000, resultado.modo
     )
     st.session_state.carrito = resultado.carrito
     st.session_state.mensajes.append({"rol": "tienda", "texto": resultado.respuesta_tienda})
