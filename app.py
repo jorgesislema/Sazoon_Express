@@ -181,6 +181,7 @@ def _confirmar() -> None:
         "modo": None,
     }
     st.session_state.rendimiento = {**previo, "pasos": datos["telemetria_paso"]}
+    registrar_pasos(datos["telemetria_paso"], modo="plantilla")
     # Venta sugerida accionable: botones "+ Agregar" bajo el chat.
     st.session_state.sugerencias = sugerencias_accionables(datos)
     st.rerun()
