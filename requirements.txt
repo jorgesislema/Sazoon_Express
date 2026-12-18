@@ -1,0 +1,4 @@
+# Dependencias: Streamlit para la pantalla (P04) y pytest para las pruebas.
+# El núcleo (src/sazon) usa únicamente la biblioteca estándar de Python.
+streamlit>=1.37
+pytest>=8
