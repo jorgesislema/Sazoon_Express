@@ -36,6 +36,7 @@ for _ruta in (RAIZ / "src", RAIZ / "agent"):
 
 from sazon.datos import cargar_catalogo
 from sazon.llm import _leer_dotenv
+from sazon.telemetria import registrar_paso
 
 from manejador import detectar_idioma, procesar_mensaje
 
@@ -106,6 +107,7 @@ async def manejar_texto(
     starter oficial: si ni así termina a tiempo, se responde breve.
     """
     plazo = _float_env("AGENT_SLA_SECONDS", 15.0) if sla_segundos is None else sla_segundos
+    inicio = time.perf_counter()
     try:
         resultado = await asyncio.wait_for(
             asyncio.to_thread(
@@ -117,8 +119,13 @@ async def manejar_texto(
             ),
             timeout=plazo,
         )
+        # Telemetría local (P06): paso, tiempo y modo; nunca el texto.
+        registrar_paso("procesar_mensaje", resultado.tiempo_ms, resultado.modo)
         return resultado.respuesta
     except TimeoutError:
+        registrar_paso(
+            "procesar_mensaje", (time.perf_counter() - inicio) * 1000, "respaldo"
+        )
         return MENSAJE_TIMEOUT[detectar_idioma(texto or "")]
 
 
