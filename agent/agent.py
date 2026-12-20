@@ -114,13 +114,22 @@ async def manejar_texto(
                 procesar_mensaje,
                 texto,
                 catalogo,
-                plazo_segundos=plazo,
+                # Presupuesto total del mensaje (P11 Cambio 5): 12 s.
+                plazo_segundos=min(plazo, 12.0),
                 **kwargs_procesar,
             ),
             timeout=plazo,
         )
-        # Telemetría local (P06): paso, tiempo y modo; nunca el texto.
-        registrar_paso("procesar_mensaje", resultado.tiempo_ms, resultado.modo)
+        # Telemetría local (P06+P11): paso, tiempo, modo y tokens; nunca el texto.
+        metricas = resultado.metricas or {}
+        registrar_paso(
+            "procesar_mensaje",
+            resultado.tiempo_ms,
+            resultado.modo,
+            ms_modelo=metricas.get("latencia_ms"),
+            tokens_entrada=metricas.get("tokens_entrada"),
+            tokens_salida=metricas.get("tokens_salida"),
+        )
         return resultado.respuesta
     except TimeoutError:
         registrar_paso(
