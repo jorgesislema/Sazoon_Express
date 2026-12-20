@@ -35,3 +35,13 @@ Thumbs.db
 prompts/
 PROMPTS.md
 tests/
+
+# Informe y capturas del verificador (P08)
+verificacion/
+
+# Instaladores y descargas del usuario: nunca al repo (GitHub limita a 100 MB)
+*.exe
+*.msi
+*.zip
+*.7z
+data/raw/*.exe
