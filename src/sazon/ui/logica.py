@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
+from decimal import Decimal
 from urllib.parse import quote
 
-from sazon.carrito import Carrito, agregar, crear_carrito, items_de_carrito, quitar, resumen
+from sazon.carrito import Carrito, agregar, crear_carrito, items_de_carrito, precio_linea, quitar, resumen
 from sazon.datos import (
     ERR_PRODUCTO,
     Catalogo,
@@ -25,14 +26,19 @@ from sazon.flujo import TITULOS, burbujas_cierre_venta, confirmar_compra
 from sazon.interprete import (
     MENSAJE_BIENVENIDA,
     MSG_NO_ENTIENDO_CANTIDAD,
+    MSG_NO_PUEDO,
     NUMEROS_PALABRA,
+    TRADUCCIONES_INGLES,
     armar_carrito,
     atender_mensaje,
     candidatos_desde_texto,
+    clasificar_intencion,
+    es_por_peso_o_volumen,
     extraer_pregunta_uso,
     extraer_retiro,
     formatear_aviso_similar,
     formatear_correcciones,
+    interpretar_pedido,
     producto_desde_texto,
     redactar_plantilla,
     responder_plantilla,
@@ -58,6 +64,8 @@ TEXTOS = {
         "no_en_canasta": "No tienes {nombre} en tu canasta.",
         "no_agrego": "Perfecto, no lo agrego. ¿Algo más necesitas?",
         "ya_confirmada": "Tu compra ya está confirmada por {total}. Nuestro repartidor va en camino.",
+        "quedan": "Listo, quedan {n} de {nombre}. Total: {total}",
+        "confirma_lista": "¿Confirmo la compra?",
         "escribe": "Escribe tu pedido",
         "ejemplo_ph": "Ej.: 1 lb de arroz, comino y achiote",
         "enviar": "Enviar",
@@ -101,6 +109,8 @@ TEXTOS = {
         "no_en_canasta": "You don't have {nombre} in your basket.",
         "no_agrego": "No problem, I won't add it. Anything else you need?",
         "ya_confirmada": "Your purchase is already confirmed for {total}. Our delivery rider is on the way.",
+        "quedan": "Done, {n} x {nombre}. Total: {total}",
+        "confirma_lista": "Shall I confirm the purchase?",
         "escribe": "Type your order",
         "ejemplo_ph": "E.g.: 1 lb of rice, cumin and achiote",
         "enviar": "Send",
@@ -269,6 +279,9 @@ _CUENTA_EXACTAS = {
     "how much is it",
     "how much is everything",
     "how much is that",
+    "ya",
+    "listo",
+    "done",
 }
 
 _FRASES_CONFIRMACION = (
@@ -402,6 +415,138 @@ class ResultadoMensaje:
     aviso_pendiente: dict | None = None
 
 
+# Variantes cortas por turno (sin azar): saludos, gracias y acuses de pedido.
+_SALUDOS_VAR = {
+    "es": [
+        "¡Hola! Soy Sazón Express. ¿Qué vas a querer hoy?",
+        "¡Hola! ¿Qué te llevo hoy?",
+        "¡Buenas! Dime qué necesitas.",
+    ],
+    "en": [
+        "Hi! I'm Sazón Express. What would you like today?",
+        "Hi! What can I get you today?",
+        "Hello! Tell me what you need.",
+    ],
+}
+_GRACIAS_VAR = {
+    "es": ["De nada.", "Con gusto.", "Para servirle."],
+    "en": ["You're welcome.", "My pleasure.", "Glad to help."],
+}
+_ACUSES_VAR = {
+    "es": ["Claro, te lo agrego:", "Listo, agrego:", "Perfecto, sumo:"],
+    "en": ["Sure, adding it:", "Done, adding:", "Perfect, adding:"],
+}
+_GRACIAS_EXACTAS = {
+    "gracias",
+    "muchas gracias",
+    "gracias por todo",
+    "thank you",
+    "thanks",
+    "thank you so much",
+    "thanks so much",
+    "thx",
+}
+_CONSULTA_CANASTA = {
+    "cuanto llevo",
+    "que llevo",
+    "cuanto va",
+    "cuanto he llevado",
+    "cuanto tengo",
+    "how much so far",
+    "what did i order",
+    "how much have i got",
+}
+_CANTIDAD_PALABRAS = (
+    "cero|uno|una|dos|tres|cuatro|cinco|seis|siete|ocho|nueve|diez|"
+    "zero|one|two|three|four|five|six|seven|eight|nine|ten"
+)
+
+
+def _es_consulta_canasta(mensaje: str) -> bool:
+    """«Cuánto llevo» y equivalentes: mostrar la canasta sin agregar nada."""
+    normalizado = normalizar(mensaje or "")
+    return normalizado in _CONSULTA_CANASTA or any(
+        normalizado.startswith(frase + " ") for frase in _CONSULTA_CANASTA
+    )
+
+
+def _extraer_cambio_cantidad(mensaje, catalogo, carrito, pendiente_id, ultimo_id):
+    """«Cambia a 3», «no, eran 2», «change to 3»: (cantidad, producto objetivo)."""
+    normalizado = normalizar(mensaje or "")
+    coincidencia = re.search(
+        rf"\b(?:cambia(?:lo|la|le)?|change(?:\s+it)?|ponlo|hazlo|dejalo|set)\s+"
+        rf"(?:a|en|to)?\s*(\d+|{_CANTIDAD_PALABRAS})\b",
+        normalizado,
+    )
+    if not coincidencia and ("no" in normalizado.split() or normalizado.startswith("eran")):
+        coincidencia = re.search(rf"\beran\s+(\d+|{_CANTIDAD_PALABRAS})\b", normalizado)
+    if not coincidencia:
+        return None, None
+    token = coincidencia.group(1)
+    cantidad = int(token) if token.isdigit() else NUMEROS_PALABRA[token]
+    try:
+        actuales = items_de_carrito(carrito)
+    except TypeError:
+        actuales = {}
+    mencionado = producto_desde_texto(catalogo, mensaje)
+    objetivo = None
+    if mencionado and (mencionado["id"] in actuales or mencionado["id"] == pendiente_id):
+        objetivo = mencionado["id"]
+    elif pendiente_id:
+        objetivo = pendiente_id
+    elif ultimo_id:
+        objetivo = ultimo_id
+    elif actuales:
+        objetivo = next(reversed(actuales))
+    return (cantidad, objetivo) if objetivo else (None, None)
+
+
+def _respuesta_cambia_cantidad(catalogo, carrito, idioma, cantidad_nueva, objetivo_id):
+    """Fija la cantidad del producto objetivo (o lo suma si era la oferta)."""
+    producto = catalogo.productos[objetivo_id]
+    try:
+        actuales = items_de_carrito(carrito)
+    except TypeError:
+        actuales = {}
+    if objetivo_id not in actuales:
+        return _respuesta_acepta_pendiente(catalogo, carrito, idioma, objetivo_id, cantidad_nueva)
+    restantes = dict(actuales)
+    if cantidad_nueva <= 0:
+        del restantes[objetivo_id]
+    else:
+        restantes[objetivo_id] = cantidad_nueva
+    nuevo = (
+        restantes
+        if isinstance(carrito, dict) and not set(carrito) <= {"items", "catalogo"}
+        else Carrito(catalogo=catalogo, items=restantes)
+    )
+    respuesta = texto("quedan", idioma).format(
+        n=cantidad_nueva,
+        nombre=producto.get("nombre", objetivo_id),
+        total=formato_dinero(resumen(catalogo, nuevo)["total"]),
+    )
+    return ResultadoMensaje(
+        tipo="respuesta", respuesta_tienda=respuesta, carrito=nuevo, modo="plantilla"
+    )
+
+
+def _producto_elided(catalogo, mensaje):
+    """Producto de una frase elíptica («y el comino?», «and the cumin?»)."""
+    tokens = [
+        TRADUCCIONES_INGLES.get(t, t)
+        for t in normalizar(mensaje or "").split()
+        if t not in {"y", "el", "la", "los", "las", "and", "the", "a", "an"}
+    ]
+    if not tokens or len(tokens) > 4:
+        return None
+    producto = producto_desde_texto(catalogo, " ".join(tokens))
+    if producto is None:
+        return None
+    if set(tokens) <= set(normalizar(producto.get("nombre", "")).split()):
+        return producto
+    return None
+
+
 def es_rechazo_oferta(mensaje: str) -> bool:
     """True si el cliente rechaza lo ofrecido («no, no me des eso», «ese no»).
 
@@ -418,23 +563,55 @@ def es_rechazo_oferta(mensaje: str) -> bool:
     )
 
 
-def _cantidad_en_mensaje(mensaje: str) -> int | None:
-    """Primera cantidad (dígito o palabra) del mensaje, o ``None``."""
+def _cantidad_en_mensaje(mensaje: str):
+    """Primera cantidad (dígito, palabra o medio) del mensaje, o ``None``."""
     for token in normalizar(mensaje or "").split():
         if token.isdigit():
             return int(token)
+        if re.fullmatch(r"\d+(?:\.\d+)?", token):
+            return float(token)
+        if token in ("medio", "media", "half"):
+            return 0.5
         if token in NUMEROS_PALABRA:
             return NUMEROS_PALABRA[token]
     return None
 
 
-def _respuesta_retiro(catalogo, carrito, idioma, cantidad_quitar, texto_producto):
-    """Retira lo pedido («quita el aceite») y repite la canasta resultante."""
+def formatear_pregunta_cantidad(pregunta: dict, catalogo: Catalogo, idioma: str = "es") -> str:
+    """Pregunta única por una unidad dudosa (P18 Arreglo 6), localizada."""
+    producto = catalogo.productos.get(pregunta.get("producto_id") or "", {})
+    nombre = producto.get("nombre", pregunta.get("producto_id", ""))
+    if idioma == "en":
+        return f"How much {nombre} in total did you want?"
+    return f"¿Cuánto de {nombre} pedías en total?"
+
+
+def _respuesta_retiro(catalogo, carrito, idioma, cantidad_quitar, texto_producto, ultimo_producto_id=None):
+    """Retira lo pedido («quita el aceite») y repite la canasta resultante.
+
+    «Quita eso» (pronombre) retira el último producto agregado o el
+    último nombrado; sin nada en la canasta, muestra la canasta vacía.
+    """
     try:
         actuales = items_de_carrito(carrito)
     except TypeError:
         actuales = {}
-    candidatos = candidatos_desde_texto(catalogo, texto_producto)
+    if normalizar(texto_producto) in {"eso", "ese", "esta", "este", "esto", "that", "this", "it"}:
+        objetivo = (
+            ultimo_producto_id
+            if ultimo_producto_id in actuales
+            else (next(reversed(actuales)) if actuales else None)
+        )
+        if objetivo is None:
+            return ResultadoMensaje(
+                tipo="respuesta",
+                respuesta_tienda=texto_canasta(catalogo, carrito, idioma),
+                carrito=carrito,
+                modo="plantilla",
+            )
+        candidatos = [catalogo.productos[objetivo]]
+    else:
+        candidatos = candidatos_desde_texto(catalogo, texto_producto)
     elegido = next((c for c in candidatos if c["id"] in actuales), None)
     if elegido is None:
         if candidatos:
@@ -493,6 +670,280 @@ def _respuesta_acepta_pendiente(catalogo, carrito, idioma, producto_id, cantidad
     )
 
 
+def es_lista(mensaje: str) -> bool:
+    """¿El mensaje trae una lista de compras pegada (P16 Parte C)?
+
+    Tres o más líneas, o tres o más partes por comas sin «y»/«and»
+    (así «1 lb de arroz, comino y achiote» sigue siendo pedido normal).
+    """
+    lineas = [l for l in str(mensaje or "").splitlines() if l.strip()]
+    if len(lineas) >= 2:
+        return True
+    partes = [p for p in str(mensaje or "").split(",") if p.strip()]
+    return len(partes) >= 3 and not re.search(
+        r"\b(?:y|and)\b", normalizar(mensaje or "")
+    )
+
+
+_es_lista = es_lista
+
+
+def procesar_lista(
+    mensaje: str,
+    catalogo: Catalogo,
+    carrito,
+    idioma: str = "es",
+    plazo_modelo_segundos: float = 12.0,
+    usuario_modelo: str | None = None,
+    **kwargs_modelo,
+) -> ResultadoMensaje:
+    """Lista pegada de una vez, con respuesta en orden fijo (P16 Parte C).
+
+    Línea por línea con reglas primero (plazo 0); solo lo no resuelto va
+    junto a **una** llamada al modelo (si hay presupuesto y plazo), y aun
+    así el programa valida ids, suma cantidades y calcula el total.
+    Límite: 25 líneas y aviso si el mensaje pasa de 800 caracteres.
+    """
+    _validar_idioma(idioma)
+    es_en = idioma == "en"
+    crudas = str(mensaje or "").splitlines()
+    aviso_largo = None
+    if len(crudas) > 25 or len(str(mensaje or "")) > 800:
+        aviso_largo = (
+            "Your list was long: I processed the first 25 lines."
+            if es_en
+            else "Tu lista era larga: procesé las primeras 25 líneas."
+        )
+    lineas: list[str] = []
+    for cruda in crudas[:25]:
+        limpia = re.sub(r"^\s*(?:[-*•]\s*|\d+\s*[.)]\s*)", "", cruda).strip()
+        if limpia:
+            lineas.append(limpia)
+
+    registros: list[dict] = []
+    for linea in lineas:
+        if clasificar_intencion(linea) == "manipulacion":
+            registros.append({"texto": linea, "manipulacion": True, "items": [], "avisos": []})
+            continue
+        orden_uso, prod_uso = extraer_pregunta_uso(linea)
+        orden_limpia = orden_uso.strip().strip("¿?¡!,. ")
+        if prod_uso is None and clasificar_intencion(linea) == "pregunta":
+            # Pregunta dentro de la lista: se responde en dudas, no agrega.
+            respuesta_pregunta = responder_plantilla(linea, catalogo, idioma) or texto(
+                "escribe_algo", idioma
+            )
+            registros.append(
+                {"texto": linea, "pregunta_uso": respuesta_pregunta, "items": [], "avisos": []}
+            )
+            continue
+        if prod_uso and not normalizar(orden_limpia):
+            respuesta_uso = responder_plantilla(
+                f"¿Para qué sirve {prod_uso}?", catalogo, idioma
+            ) or texto("escribe_algo", idioma)
+            registros.append(
+                {"texto": linea, "pregunta_uso": respuesta_uso, "items": [], "avisos": []}
+            )
+            continue
+        texto_linea = orden_limpia if prod_uso else linea
+        analisis = interpretar_pedido(texto_linea, catalogo, plazo_segundos=0)
+        tokens_linea = normalizar(texto_linea).split()
+        cantidad_explicita = any(
+            t.isdigit() or t in NUMEROS_PALABRA for t in tokens_linea
+        )
+        registros.append(
+            {
+                "texto": linea,
+                "items": list(analisis["items"]),
+                "no_entendidos": list(analisis["no_entendidos"]),
+                "avisos": list(analisis.get("avisos_similares", [])),
+                "cantidad_explicita": cantidad_explicita,
+                "pregunta_uso": None,
+                "preguntas": list(analisis.get("preguntas", [])),
+                "conversiones": list(analisis.get("conversiones", [])),
+            }
+        )
+
+    # Una sola llamada para todo lo no resuelto por reglas, si hay plazo.
+    fragmentos = []
+    for reg in registros:
+        fragmentos.extend(reg.get("no_entendidos") or [])
+        if not reg.get("items") and not reg.get("manipulacion") and reg.get("pregunta_uso") is None:
+            if reg["texto"] not in fragmentos:
+                fragmentos.append(reg["texto"])
+    llamada_realizada = False
+    metricas_modelo = None
+    modo_lista = "reglas"
+    if fragmentos and plazo_modelo_segundos and plazo_modelo_segundos > 0:
+        res_modelo = interpretar_pedido(
+            ", ".join(fragmentos),
+            catalogo,
+            plazo_segundos=plazo_modelo_segundos,
+            usuario_modelo=usuario_modelo,
+            **kwargs_modelo,
+        )
+        llamada_realizada = bool(res_modelo.get("metricas")) or res_modelo.get("modo") == "modelo"
+        metricas_modelo = res_modelo.get("metricas")
+        if res_modelo.get("modo") == "modelo":
+            modo_lista = "modelo"
+            for item in res_modelo["items"]:
+                # Asignar al primer registro cuyo texto lo nombre como candidato
+                # o cuyo fragmento no entendido sea el del modelo.
+                destino = None
+                for reg in registros:
+                    if reg.get("manipulacion") or reg.get("pregunta_uso") is not None:
+                        continue
+                    if item["producto_id"] in {
+                        c["id"] for c in candidatos_desde_texto(catalogo, reg["texto"])
+                    }:
+                        destino = reg
+                        break
+                if destino is None:
+                    for reg in registros:
+                        if reg.get("no_entendidos") and not reg.get("manipulacion"):
+                            destino = reg
+                            break
+                if destino is not None:
+                    destino["items"].append(item)
+                    destino["no_entendidos"] = []
+        elif res_modelo.get("modo") == "limite":
+            modo_lista = "limite"
+
+    # Aplicar al carrito y armar las secciones en el orden fijo.
+    carrito_nuevo = carrito
+    seccion_tenemos: list[str] = []
+    seccion_no: list[str] = []
+    seccion_dudas: list[str] = []
+    total_lista = None
+    items_agregados: list[dict] = []
+    if aviso_largo:
+        seccion_dudas.append(aviso_largo)
+    for reg in registros:
+        if reg.get("manipulacion"):
+            seccion_dudas.append(f"- {MSG_NO_PUEDO[idioma]}")
+            continue
+        if reg.get("pregunta_uso") is not None:
+            seccion_dudas.append(
+                f"- «{reg['texto']}»: {reg['pregunta_uso']}".replace("\n", " ")
+            )
+            continue
+        for aviso in reg.get("avisos") or []:
+            # Una sola pregunta en la lista (la de confirmación): el aviso
+            # similar queda como afirmación, sin su «¿Prefieres ese?».
+            linea_aviso = (
+                formatear_aviso_similar(aviso, idioma)
+                .replace(" ¿Prefieres ese?", "")
+                .replace(" Prefer that one?", "")
+            )
+            seccion_dudas.append(f"- {linea_aviso}")
+        for conversion in reg.get("conversiones") or []:
+            seccion_dudas.append(f"- {conversion}")
+        for pregunta in reg.get("preguntas") or []:
+            seccion_dudas.append(
+                f"- {formatear_pregunta_cantidad(pregunta, catalogo, idioma)}"
+            )
+        if reg["items"] and reg["no_entendidos"]:
+            # Línea parcial: lo resuelto va a «tenemos»; el fragmento sigue abajo.
+            pass
+        agregados_linea = []
+        for item in reg["items"]:
+            producto = catalogo.productos[item["producto_id"]]
+            cantidad = int(item["cantidad"])
+            try:
+                carrito_nuevo = agregar(carrito_nuevo, item["producto_id"], cantidad, catalogo=catalogo)
+            except ValueError as error_contrato:
+                seccion_dudas.append(
+                    f"{reg['texto']}: {mensaje_error_localizado(str(error_contrato), idioma)}"
+                )
+                continue
+            detalle = precio_linea(producto, cantidad)
+            nota_mayoreo = ""
+            if detalle["paquetes"] > 0:
+                nota_mayoreo = (
+                    f" (mayoreo: {detalle['paquetes']} x {producto.get('cantidad_mayor')}"
+                    f" por {formato_dinero(producto['precio_mayor'])})"
+                    if es_en
+                    else f" (mayoreo: {detalle['paquetes']} x {producto.get('cantidad_mayor')}"
+                    f" por {formato_dinero(producto['precio_mayor'])})"
+                )
+            seccion_tenemos.append(
+                f"- {producto.get('nombre', item['producto_id'])}"
+                f" ({producto.get('presentacion', '')}) x{cantidad}:"
+                f" {formato_dinero(producto['precio_unitario'])} ="
+                f" {formato_dinero(detalle['subtotal'])}{nota_mayoreo}"
+            )
+            agregados_linea.append(item)
+            items_agregados.append(item)
+            total_lista = (total_lista or 0)  # se suma abajo con Decimal vía resumen parcial
+        if reg["items"] and not reg.get("cantidad_explicita"):
+            seccion_dudas.append(
+                f"- «{reg['texto']}»: "
+                + ("I assumed quantity 1." if es_en else "asumí cantidad 1.")
+            )
+        sin_resolver = reg.get("no_entendidos") or []
+        if not reg["items"] and not reg.get("preguntas"):
+            sin_resolver = [reg["texto"]]
+        for frag in sin_resolver:
+            if not llamada_realizada and plazo_modelo_segundos and plazo_modelo_segundos > 0:
+                linea_no = (
+                    f"- {frag}: no entendí (escríbelo de otro modo)"
+                    if es_en
+                    else f"- {frag}: no entendí (escríbelo de otro modo)"
+                )
+            else:
+                linea_no = f"- {frag}: " + (
+                    "not available" if es_en else "no lo tenemos"
+                )
+            candidatos_sugeridos = candidatos_desde_texto(catalogo, frag)
+            if candidatos_sugeridos:
+                sug = candidatos_sugeridos[0]
+                tokens_frag = {
+                    TRADUCCIONES_INGLES.get(t, t) for t in normalizar(frag).split()
+                }
+                principal = next(
+                    (t for t in normalizar(sug.get("nombre", "")).split() if len(t) >= 3),
+                    "",
+                )
+                if principal in tokens_frag:
+                    linea_no += (
+                        f" ({'maybe' if es_en else 'tal vez'}:"
+                        f" {sug.get('nombre', sug['id'])}"
+                        f" ({sug.get('presentacion', '')}):"
+                        f" {formato_dinero(sug['precio_unitario'])})"
+                    )
+            seccion_no.append(linea_no)
+
+    # Total de la lista: suma de subtotales por línea (mayoreo por línea).
+    total_lista = sum(
+        (
+            precio_linea(
+                catalogo.productos[item["producto_id"]], int(item["cantidad"])
+            )["subtotal"]
+            for item in items_agregados
+        ),
+        start=Decimal("0.00"),
+    )
+
+    nada = "- none" if es_en else "- nada"
+    partes = [
+        "What we have:" if es_en else "Lo que tenemos:",
+        *(seccion_tenemos or [nada]),
+        "What we don't have:" if es_en else "Lo que NO tenemos:",
+        *(seccion_no or [nada]),
+        "Resolved doubts:" if es_en else "Dudas resueltas:",
+        *(seccion_dudas or [nada]),
+        f"TOTAL: {formato_dinero(total_lista)}",
+        texto("confirma_lista", idioma),
+    ]
+    return ResultadoMensaje(
+        tipo="lista",
+        respuesta_tienda="\n".join(partes),
+        carrito=carrito_nuevo,
+        items_agregados=items_agregados,
+        modo=modo_lista,
+        metricas=metricas_modelo,
+    )
+
+
 def procesar_texto(
     mensaje: str,
     catalogo: Catalogo,
@@ -501,6 +952,9 @@ def procesar_texto(
     esperando_confirmacion: bool = False,
     producto_pendiente_id: str | None = None,
     aviso_pendiente: dict | None = None,
+    n_turno: int = 0,
+    ultimo_producto_id: str | None = None,
+    usuario_modelo: str | None = None,
     **kwargs_interpretar,
 ) -> ResultadoMensaje:
     """Procesa un mensaje y devuelve la respuesta de la tienda y el carrito nuevo.
@@ -560,6 +1014,23 @@ def procesar_texto(
             respuesta_tienda=texto("sigue_agregando", idioma),
             carrito=carrito,
             modo="plantilla",
+        )
+
+    # Lista pegada de una vez (P16 Parte C): formato fijo en un mensaje.
+    if _es_lista(mensaje):
+        kwargs_lista = {
+            k: kwargs_interpretar[k]
+            for k in ("llamador", "config", "transporte")
+            if k in kwargs_interpretar
+        }
+        return procesar_lista(
+            mensaje,
+            catalogo,
+            carrito,
+            idioma,
+            plazo_modelo_segundos=kwargs_interpretar.get("plazo_segundos", 12.0),
+            usuario_modelo=usuario_modelo,
+            **kwargs_lista,
         )
 
     # Aviso de similar pendiente: «¿Prefieres ese?» — si lo rechaza se
@@ -645,10 +1116,50 @@ def procesar_texto(
             modo="plantilla",
         )
 
-    # Retiro pedido («quita el aceite», «ya no quiero la canela»).
+    # Consulta de canasta («cuánto llevo»): mostrarla, sin agregar nada.
+    if _es_consulta_canasta(mensaje):
+        return ResultadoMensaje(
+            tipo="respuesta",
+            respuesta_tienda=texto_canasta(catalogo, carrito, idioma),
+            carrito=carrito,
+            modo="plantilla",
+        )
+
+    # Gracias sueltas: variante corta por turno (sin agregar nada).
+    if normalizar(mensaje) in _GRACIAS_EXACTAS:
+        return ResultadoMensaje(
+            tipo="respuesta",
+            respuesta_tienda=(
+                f"{_GRACIAS_VAR[idioma][n_turno % 3]} {texto('algo_mas', idioma)}"
+            ),
+            carrito=carrito,
+            modo="plantilla",
+        )
+
+    # Saludo suelto: variante corta por turno, no repetir la bienvenida entera.
+    if clasificar_intencion(mensaje) == "saludo":
+        return ResultadoMensaje(
+            tipo="respuesta",
+            respuesta_tienda=_SALUDOS_VAR[idioma][n_turno % 3],
+            carrito=carrito,
+            modo="plantilla",
+        )
+
+    # Cambio de cantidad («cambia a 3», «no, eran 2», «change to 3»).
+    cantidad_cambio, objetivo_cambio = _extraer_cambio_cantidad(
+        mensaje, catalogo, carrito, producto_pendiente_id, ultimo_producto_id
+    )
+    if objetivo_cambio is not None:
+        return _respuesta_cambia_cantidad(
+            catalogo, carrito, idioma, cantidad_cambio, objetivo_cambio
+        )
+
+    # Retiro pedido («quita el aceite», «ya no quiero la canela», «quita eso»).
     retiro = extraer_retiro(mensaje)
     if retiro is not None:
-        return _respuesta_retiro(catalogo, carrito, idioma, retiro[0], retiro[1])
+        return _respuesta_retiro(
+            catalogo, carrito, idioma, retiro[0], retiro[1], ultimo_producto_id
+        )
 
     # Aceptación de lo ofrecido tras una descripción («¿Cuánto vas a
     # querer?»): con cantidad o «sí» se suma; con «no» no se agrega.
@@ -714,10 +1225,60 @@ def procesar_texto(
             and cantidad_pedida is not None
         ):
             acepta = False  # está pidiendo otro producto por su nombre
+        if acepta and cantidad_pedida == 0.5:
+            # «Medio» solo vale si la presentación es por peso/volumen:
+            # se redondea a 1 unidad; si no, se pregunta sin agregar.
+            producto_pend = catalogo.productos[producto_pendiente_id]
+            if not es_por_peso_o_volumen(producto_pend):
+                return ResultadoMensaje(
+                    tipo="respuesta",
+                    respuesta_tienda=formatear_pregunta_cantidad(
+                        {"producto_id": producto_pendiente_id}, catalogo, idioma
+                    ),
+                    carrito=carrito,
+                    modo="plantilla",
+                    sugerencia_pendiente_id=producto_pendiente_id,
+                )
+            cantidad_pedida = 1
         if acepta:
             return _respuesta_acepta_pendiente(
-                catalogo, carrito, idioma, producto_pendiente_id, cantidad_pedida or 1
+                catalogo,
+                carrito,
+                idioma,
+                producto_pendiente_id,
+                int(cantidad_pedida) if cantidad_pedida else 1,
             )
+
+    # Elíptica sobre lo pedido («y el comino?», «and the cumin?»): si ya
+    # está en la canasta se muestra su precio y se ofrece con cantidad;
+    # si no está, suma 1 como continuación del pedido.
+    eliptico = _producto_elided(catalogo, mensaje)
+    if eliptico is not None:
+        try:
+            actuales_el = items_de_carrito(carrito)
+        except TypeError:
+            actuales_el = {}
+        hay_contexto = bool(actuales_el) or ultimo_producto_id is not None
+        if eliptico["id"] in actuales_el:
+            respuesta_el = (
+                f"{eliptico.get('nombre', eliptico['id'])}"
+                f" ({eliptico.get('presentacion', '')}):"
+                f" {formato_dinero(eliptico['precio_unitario'])}.\n"
+                + texto("pregunta_cantidad", idioma).format(
+                    nombre=eliptico.get("nombre", eliptico["id"])
+                )
+            )
+            return ResultadoMensaje(
+                tipo="respuesta",
+                respuesta_tienda=respuesta_el,
+                carrito=carrito,
+                modo="plantilla",
+                sugerencia_pendiente_id=eliptico["id"],
+            )
+        if hay_contexto:
+            # Continuación del pedido («y el comino?» tras ordenar): sigue
+            # por la vía normal de pedido, sin el signo que la volvía pregunta.
+            mensaje = mensaje.rstrip(" ?")
 
     # Mensaje mixto («dame 2 de aceite, ¿para qué se usa el arroz?»): la
     # pregunta de uso se responde aparte y su producto no se agrega
@@ -734,15 +1295,30 @@ def procesar_texto(
             respuesta_uso += "\n" + texto("pregunta_cantidad", idioma).format(
                 nombre=producto_resuelto.get("nombre", pendiente_id)
             )
-        if orden_sin_pregunta.strip():
+        orden_limpia = orden_sin_pregunta.strip().strip("¿?¡!,. ")
+        if orden_limpia and normalizar(orden_limpia):
             resultado = procesar_texto(
-                orden_sin_pregunta,
+                orden_limpia,
                 catalogo,
                 carrito,
                 idioma,
                 esperando_confirmacion=esperando_confirmacion,
+                n_turno=n_turno,
+                ultimo_producto_id=ultimo_producto_id,
+                usuario_modelo=usuario_modelo,
                 **kwargs_interpretar,
             )
+            # Una sola pregunta por turno: si la respuesta de uso ya
+            # pregunta la cantidad, el aviso similar queda sin su «¿…?».
+            if "?" in respuesta_uso or "¿" in respuesta_uso:
+                resultado.respuesta_tienda = (
+                    resultado.respuesta_tienda.replace(" ¿Prefieres ese?", "")
+                    .replace(" Prefer that one?", "")
+                )
+                resultado.burbujas = [
+                    b.replace(" ¿Prefieres ese?", "").replace(" Prefer that one?", "")
+                    for b in resultado.burbujas
+                ]
             if resultado.burbujas:
                 resultado.burbujas.append(respuesta_uso)
                 resultado.respuesta_tienda = "\n\n".join(resultado.burbujas)
@@ -758,19 +1334,38 @@ def procesar_texto(
             sugerencia_pendiente_id=pendiente_id,
         )
 
-    atendido = atender_mensaje(mensaje, catalogo, idioma, **kwargs_interpretar)
+    atendido = atender_mensaje(
+        mensaje, catalogo, idioma, usuario_modelo=usuario_modelo, **kwargs_interpretar
+    )
 
     if atendido["tipo"] == "respuesta":
         # El vendedor recuerda lo último preguntado: si el cliente
         # responde «deme el molido» o «deme 10 libras», se suma eso.
+        # Solo si el producto está nombrado de verdad en el mensaje
+        # (su sustantivo principal aparece entre las palabras dichas).
         mencionado = producto_desde_texto(catalogo, mensaje)
+        pendiente_id = None
+        if mencionado is not None:
+            tokens_dichos = {
+                TRADUCCIONES_INGLES.get(t, t) for t in normalizar(mensaje).split()
+            }
+            token_principal = next(
+                (
+                    t
+                    for t in normalizar(mencionado.get("nombre", "")).split()
+                    if len(t) >= 3
+                ),
+                "",
+            )
+            if token_principal in tokens_dichos:
+                pendiente_id = mencionado["id"]
         return ResultadoMensaje(
             tipo="respuesta",
             respuesta_tienda=atendido["texto"],
             carrito=carrito,
             modo="plantilla",
             metricas=None,
-            sugerencia_pendiente_id=mencionado["id"] if mencionado else None,
+            sugerencia_pendiente_id=pendiente_id,
         )
 
     armado = armar_carrito(catalogo, atendido["items"], carrito)
@@ -784,31 +1379,75 @@ def procesar_texto(
     partes: list[str] = []
     if items_agregados:
         detalle = resumen(catalogo, carrito_nuevo)
-        partes.append(texto("agregado", idioma))
-        for linea in detalle["lineas"]:
-            if linea["id"] in {item["producto_id"] for item in items_agregados}:
+        # Acuse corto y variable por turno (sin repetir dos veces seguidas);
+        # con 3+ productos va en una sola línea para no alargar la respuesta.
+        acuse = _ACUSES_VAR[idioma][n_turno % 3]
+        lineas_agregadas = [
+            linea
+            for linea in detalle["lineas"]
+            if linea["id"] in {item["producto_id"] for item in items_agregados}
+        ]
+        if len(lineas_agregadas) >= 3:
+            resumen_items = "; ".join(
+                f"{linea['cantidad']} x {linea['nombre']} {formato_dinero(linea['subtotal'])}"
+                for linea in lineas_agregadas
+            )
+            partes.append(f"{acuse} {resumen_items}.")
+        else:
+            partes.append(acuse)
+            for linea in lineas_agregadas:
                 partes.append(
                     f"- {linea['cantidad']} x {linea['nombre']}: {formato_dinero(linea['subtotal'])}"
                 )
         partes.append(f"Total: {formato_dinero(detalle['total'])}")
-        for aviso in atendido.get("avisos_similares", []):
-            partes.append(formatear_aviso_similar(aviso, idioma))
+        avisos_similares = atendido.get("avisos_similares", [])
+        if len(avisos_similares) == 1:
+            partes.append(formatear_aviso_similar(avisos_similares[0], idioma))
+        elif len(avisos_similares) > 1:
+            # Un solo aviso combinado, sin segunda pregunta en el turno.
+            otros = "; ".join(
+                f"{aviso.get('otro_nombre', aviso.get('otro_id', ''))}"
+                f" ({formato_dinero(aviso['otro_precio'])})"
+                if aviso.get("otro_precio") is not None
+                else f"{aviso.get('otro_nombre', aviso.get('otro_id', ''))}"
+                for aviso in avisos_similares
+            )
+            partes.append(
+                f"También: {otros}." if idioma == "es" else f"Also: {otros}."
+            )
         partes.extend(
             formatear_correcciones(atendido.get("correcciones_ortograficas", []), idioma)
         )
+    # Conversiones de unidad dichas en una línea y preguntas de unidad
+    # sin agregar (P18 Arreglos 5–6); nunca en silencio, haya o no ítems.
+    partes.extend(atendido.get("conversiones", []))
+    partes.extend(
+        formatear_pregunta_cantidad(p, catalogo, idioma)
+        for p in atendido.get("preguntas", [])
+    )
 
     if errores:
         partes.extend(mensaje_error_localizado(error, idioma) for error in errores)
 
-    if atendido["no_entendidos"]:
+    if atendido["no_entendidos"] and not atendido.get("preguntas"):
+        desconocidos = ", ".join(str(x) for x in atendido["no_entendidos"])
         if atendido["modo"] == "respaldo" and items_agregados:
-            # P11: el modelo falló a mitad; lo de reglas queda y se pide aclarar.
-            partes.append(MSG_NO_ENTIENDO_CANTIDAD[idioma])
+            # Nada se pierde en silencio (P18 Arreglo 2): se nombran los
+            # fragmentos no entendidos en una línea.
+            partes.append(
+                f"I didn't understand: {desconocidos}."
+                if idioma == "en"
+                else f"No entendí: {desconocidos}."
+            )
         else:
-            desconocidos = ", ".join(str(x) for x in atendido["no_entendidos"])
             partes.append(f"{texto('no_encontrado', idioma)} {desconocidos}.")
 
-    if not items_agregados and not errores and atendido["no_entendidos"]:
+    if (
+        not items_agregados
+        and not errores
+        and atendido["no_entendidos"]
+        and not atendido.get("preguntas")
+    ):
         respuesta = mensaje_error_localizado(ERR_PRODUCTO, idioma)
     elif not partes:
         respuesta = texto("escribe_algo", idioma)

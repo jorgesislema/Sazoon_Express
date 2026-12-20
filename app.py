@@ -143,6 +143,12 @@ if "compra_confirmada_items" not in st.session_state:
     st.session_state.compra_confirmada_items = None
 if "aviso_pendiente" not in st.session_state:
     st.session_state.aviso_pendiente = None
+if "ultimo_producto_id" not in st.session_state:
+    st.session_state.ultimo_producto_id = None
+if "usuario_modelo" not in st.session_state:
+    import uuid as _uuid
+
+    st.session_state.usuario_modelo = "pantalla-" + _uuid.uuid4().hex[:12]
 # Una sesión restaurada (p. ej. tras recargar el código con la pestaña
 # abierta) puede traer un carrito de otra clase o serializado: se
 # normaliza a un Carrito vigente para que la página nunca se caiga.
@@ -177,6 +183,7 @@ def _empezar_venta() -> None:
     st.session_state.producto_pendiente = None
     st.session_state.aviso_pendiente = None
     st.session_state.compra_confirmada_items = None
+    st.session_state.ultimo_producto_id = None
     st.rerun()
 
 
@@ -195,6 +202,9 @@ def _enviar(texto_cliente: str) -> None:
         esperando_confirmacion=bool(st.session_state.esperando_confirmacion),
         producto_pendiente_id=st.session_state.get("producto_pendiente"),
         aviso_pendiente=st.session_state.get("aviso_pendiente"),
+        n_turno=sum(1 for m in st.session_state.mensajes if m.get("rol") == "cliente"),
+        ultimo_producto_id=st.session_state.get("ultimo_producto_id"),
+        usuario_modelo=st.session_state.get("usuario_modelo"),
         **_kwargs_interpretar(),
     )
     # Telemetría local (P06+P11): paso, tiempo, modo y tokens; nunca el texto.
@@ -211,6 +221,10 @@ def _enviar(texto_cliente: str) -> None:
     st.session_state.esperando_confirmacion = resultado.esperando_confirmacion
     st.session_state.producto_pendiente = resultado.sugerencia_pendiente_id
     st.session_state.aviso_pendiente = resultado.aviso_pendiente
+    if resultado.items_agregados:
+        st.session_state.ultimo_producto_id = resultado.items_agregados[-1]["producto_id"]
+    elif resultado.sugerencia_pendiente_id:
+        st.session_state.ultimo_producto_id = resultado.sugerencia_pendiente_id
     detalle_frase = None
     if resultado.burbujas:
         if resultado.datos_confirmacion is not None:
@@ -272,12 +286,25 @@ def _detalle_frase_apertura(datos: dict, idioma: str) -> dict | None:
         return None
     try:
         detalle = redactar_respuesta_detallada(
-            datos, idioma, plazo_segundos=6, catalogo=catalogo
+            datos,
+            idioma,
+            plazo_segundos=6,
+            catalogo=catalogo,
+            usuario_modelo=st.session_state.get("usuario_modelo"),
         )
     except Exception:
         return None
     if detalle.get("modo") != "modelo":
         return None
+    metricas_frase = detalle.get("metricas") or {}
+    registrar_paso(
+        "frase_confirmacion",
+        metricas_frase.get("latencia_ms") or 0,
+        "modelo",
+        ms_modelo=metricas_frase.get("latencia_ms"),
+        tokens_entrada=metricas_frase.get("tokens_entrada"),
+        tokens_salida=metricas_frase.get("tokens_salida"),
+    )
     frase = str(detalle.get("texto", "")).split("\n\n")[0].strip()
     return detalle if frase else None
 
@@ -354,6 +381,7 @@ def _vaciar_conversacion() -> None:
     st.session_state.producto_pendiente = None
     st.session_state.aviso_pendiente = None
     st.session_state.compra_confirmada_items = None
+    st.session_state.ultimo_producto_id = None
     st.rerun()
 
 
@@ -395,6 +423,7 @@ def _agregar_producto(producto_id: str, nombre: str, *, error_en_chat: bool = Tr
     st.session_state.esperando_confirmacion = False
     st.session_state.producto_pendiente = None
     st.session_state.aviso_pendiente = None
+    st.session_state.ultimo_producto_id = producto_id
     if not st.session_state.rendimiento:
         # Insignia visible también al agregar con botón (sin mensaje de chat).
         st.session_state.rendimiento = {
