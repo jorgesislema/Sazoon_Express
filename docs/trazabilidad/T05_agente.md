@@ -72,3 +72,13 @@ Total: $1.85
 - Claves y semilla: ningún valor se leyó para esta tarea ni se escribió en archivos; la semilla efímera de la verificación de construcción no se guardó.
 - Identidad: si algún día se cambia `AGENT_SEED`, la dirección `agent1q...` cambia y se pierde el perfil; por eso queda anotado como inmutable.
 - Plazo del concurso: cierra el sábado 2026-12-19 23:59 hora del Pacífico.
+
+## Adenda: registro real (2026-12-19, hecho por el usuario con guía del asistente)
+
+- Dirección: `agent1qtnszdqktkmvwsv4usmrlxd0dt4hecp0c7ay2aa5a88awj7tmhy065t2smk`
+- Perfil: https://agentverse.ai/agents/details/agent1qtnszdqktkmvwsv4usmrlxd0dt4hecp0c7ay2aa5a88awj7tmhy065t2smk/profile
+- Primer arranque: `Agent mailbox not found`. El usuario creó el buzón con el Inspector (Connect -> Mailbox). Después el bot respondió en ASI:One.
+- Telemetría real (`logs/telemetria.jsonl`, 2026-12-20 03:40 UTC): `procesar_mensaje` 1837.9 ms total, modo `modelo`, modelo 990.1 ms, 216 tokens de entrada y 18 de salida; otro mensaje por plantilla en 1.7 ms. Ambos por debajo de 15 s.
+- El aviso de fondos del contrato Almanac se ignora: el registro gratis por la API salió bien. No se enviaron fondos.
+- Riesgo: el agente corre en el computador del usuario. Si se apaga, ASI:One responde "no accesible". El juicio es del 21 al 23 de diciembre.
+- Pendiente: enlace directo `https://asi1.ai/ai/<handle>` y Guía del agente (Readme) en el perfil.
