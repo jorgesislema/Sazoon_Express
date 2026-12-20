@@ -13,10 +13,12 @@ entra texto y sale texto, así se prueba localmente sin red.
 
 from __future__ import annotations
 
+import hashlib
 import time
 from dataclasses import dataclass, field
 from decimal import Decimal
 
+from sazon.carrito import crear_carrito, resumen
 from sazon.datos import ERR_PRODUCTO, Catalogo, mensaje_error_localizado, normalizar
 from sazon.flujo import TITULOS, confirmar_compra, texto_insignia_modelo
 from sazon.interprete import (
@@ -26,8 +28,15 @@ from sazon.interprete import (
     extraer_pregunta_uso,
     formatear_aviso_similar,
     formatear_correcciones,
+    redactar_plantilla,
     redactar_respuesta_detallada,
     responder_plantilla,
+)
+from sazon.ui.logica import (
+    es_lista,
+    formatear_pregunta_cantidad,
+    procesar_lista,
+    procesar_texto,
 )
 
 PLAZO_DEFAULT_SEGUNDOS = 12.0
@@ -89,6 +98,8 @@ def procesar_mensaje(
     *,
     idioma: str | None = None,
     plazo_segundos: float = PLAZO_DEFAULT_SEGUNDOS,
+    sesion: dict | None = None,
+    remitente: str | None = None,
     **kwargs_interpretar,
 ) -> ResultadoAgente:
     """Procesa un mensaje del chat y devuelve la respuesta completa.
@@ -114,6 +125,8 @@ def procesar_mensaje(
     def cerrar(respuesta: str, **extra) -> ResultadoAgente:
         # Insignia del modelo al final de cada respuesta (P12 B4), con
         # los valores reales de la llamada o «reglas (sin modelo)».
+        # El `$` se escapa solo en este canal (ASI:One lo lee como
+        # fórmula matemática); la pantalla Streamlit no cambia (P18).
         tiempo_ms = round((time.perf_counter() - inicio) * 1000, 3)
         insignia = texto_insignia_modelo(
             extra.get("metricas"),
@@ -121,11 +134,112 @@ def procesar_mensaje(
             idioma=idioma_efectivo,
         )
         if respuesta:
+            respuesta = respuesta.replace("$", "\\$")
             respuesta = f"{respuesta}\n{insignia}"
         return ResultadoAgente(respuesta=respuesta, tiempo_ms=tiempo_ms, **extra)
 
     if not limpio:
         return cerrar(MENSAJE_BIENVENIDA[idioma_efectivo], modo="plantilla")
+
+    # Persona para los límites de gasto (P16 Parte D): por remitente
+    # (hash, sin guardar la dirección cruda) o por sesión sin remitente.
+    clave_usuario = (
+        "agente-" + hashlib.sha256(str(remitente).encode("utf-8")).hexdigest()[:12]
+        if remitente
+        else (sesion.get("usuario_modelo") if sesion else None)
+    )
+    if sesion is not None and clave_usuario and "usuario_modelo" not in sesion:
+        sesion["usuario_modelo"] = clave_usuario
+
+    # Con sesión (P16): conversación con memoria por remitente delegada
+    # a la misma lógica de la pantalla (máx. 1 llamada por mensaje).
+    if sesion is not None:
+        restante_sesion = max(plazo_segundos - (time.perf_counter() - inicio), 0.0)
+        historial = sesion.setdefault("historial", [])
+        resultado = procesar_texto(
+            limpio,
+            catalogo,
+            sesion.get("carrito") or crear_carrito(catalogo),
+            idioma_efectivo,
+            esperando_confirmacion=bool(sesion.get("esperando_confirmacion")),
+            producto_pendiente_id=sesion.get("producto_pendiente_id"),
+            aviso_pendiente=sesion.get("aviso_pendiente"),
+            n_turno=len(historial),
+            ultimo_producto_id=sesion.get("ultimo_producto_id"),
+            usuario_modelo=clave_usuario,
+            plazo_segundos=restante_sesion,
+            **kwargs_interpretar,
+        )
+        sesion["carrito"] = resultado.carrito
+        sesion["producto_pendiente_id"] = resultado.sugerencia_pendiente_id
+        sesion["aviso_pendiente"] = resultado.aviso_pendiente
+        sesion["esperando_confirmacion"] = resultado.esperando_confirmacion
+        if resultado.items_agregados:
+            sesion["ultimo_producto_id"] = resultado.items_agregados[-1]["producto_id"]
+        elif resultado.sugerencia_pendiente_id:
+            sesion["ultimo_producto_id"] = resultado.sugerencia_pendiente_id
+        historial.append(limpio)
+        del historial[:-6]
+        respuesta = (
+            "\n\n".join(resultado.burbujas) if resultado.burbujas else resultado.respuesta_tienda
+        )
+        metricas_final = resultado.metricas
+        modo_final = resultado.modo
+        if resultado.datos_confirmacion is not None and not metricas_final:
+            detalle = redactar_respuesta_detallada(
+                resultado.datos_confirmacion,
+                idioma_efectivo,
+                plazo_segundos=min(6.0, max(restante_sesion, 0.0)),
+                llamador=kwargs_interpretar.get("llamador"),
+                catalogo=catalogo,
+                usuario_modelo=clave_usuario,
+            )
+            if detalle.get("modo") == "modelo":
+                frase = str(detalle["texto"]).split("\n\n")[0].strip()
+                if frase:
+                    respuesta = f"{frase}\n\n{respuesta}"
+                    metricas_final = detalle.get("metricas")
+                    modo_final = "modelo"
+        total_sesion = resumen(catalogo, resultado.carrito)["total"] if resultado.carrito else None
+        return cerrar(
+            respuesta,
+            modo=modo_final,
+            metricas=metricas_final,
+            items=list(resultado.items_agregados),
+            total=total_sesion,
+            receta_id=(
+                (resultado.datos_confirmacion or {}).get("receta", {}).get("id")
+                if resultado.datos_confirmacion
+                else None
+            ),
+            no_entendidos=list(resultado.no_entendidos),
+            errores=list(resultado.errores),
+        )
+
+    # Sin sesión (legado): lista pegada con el mismo formato de pantalla.
+    if es_lista(limpio):
+        restante_lista = max(plazo_segundos - (time.perf_counter() - inicio), 0.0)
+        r_lista = procesar_lista(
+            limpio,
+            catalogo,
+            crear_carrito(catalogo),
+            idioma_efectivo,
+            plazo_modelo_segundos=restante_lista,
+            usuario_modelo=clave_usuario,
+            **{
+                k: kwargs_interpretar[k]
+                for k in ("llamador", "config", "transporte")
+                if k in kwargs_interpretar
+            },
+        )
+        return cerrar(
+            r_lista.respuesta_tienda,
+            modo=r_lista.modo,
+            metricas=r_lista.metricas,
+            items=list(r_lista.items_agregados),
+            total=(resumen(catalogo, r_lista.carrito)["total"] if r_lista.items_agregados else None),
+            no_entendidos=list(r_lista.no_entendidos),
+        )
 
     # Mensaje mixto pedido + «¿para qué se usa X?» (igual que en pantalla):
     # la orden va sin la pregunta y la respuesta la lleva anexada.
@@ -143,6 +257,7 @@ def procesar_mensaje(
         catalogo,
         idioma_efectivo,
         plazo_segundos=max(restante, 0.0),
+        usuario_modelo=clave_usuario,
         **kwargs_interpretar,
     )
 
@@ -167,6 +282,13 @@ def procesar_mensaje(
             respuesta = MENSAJE_BIENVENIDA[idioma_efectivo]
         if nota_uso:
             respuesta += f"\n{nota_uso}"
+        if atendido.get("preguntas"):
+            # Pregunta única por unidad dudosa, sin agregar (P18 Arreglo 6):
+            # manda sobre el error genérico cuando fue lo único entendido.
+            respuesta = "\n".join(
+                formatear_pregunta_cantidad(p, catalogo, idioma_efectivo)
+                for p in atendido["preguntas"]
+            )
         return cerrar(
             respuesta,
             modo=atendido["modo"],
@@ -177,15 +299,25 @@ def procesar_mensaje(
         )
 
     datos = confirmar_compra(catalogo, armado["carrito"], idioma_efectivo)
-    # Con redacción por modelo configurada (Nebius con clave), la frase
-    # de apertura verificada encabeza la plantilla; si no, plantilla sola.
-    detalle_redaccion = redactar_respuesta_detallada(
-        datos,
-        idioma_efectivo,
-        plazo_segundos=max(plazo_segundos - (time.perf_counter() - inicio), 0.0),
-        llamador=kwargs_interpretar.get("llamador"),
-        catalogo=catalogo,
-    )
+    # Máximo una llamada por mensaje (P16 Parte C/D): si la interpretación
+    # ya usó el modelo, la frase no llama otra vez y manda la plantilla.
+    if atendido.get("metricas"):
+        detalle_redaccion = {
+            "texto": redactar_plantilla(datos, idioma_efectivo),
+            "modo": "plantilla",
+            "metricas": None,
+        }
+    else:
+        # Con redacción por modelo configurada (Nebius con clave), la frase
+        # de apertura verificada encabeza la plantilla; si no, plantilla sola.
+        detalle_redaccion = redactar_respuesta_detallada(
+            datos,
+            idioma_efectivo,
+            plazo_segundos=max(plazo_segundos - (time.perf_counter() - inicio), 0.0),
+            llamador=kwargs_interpretar.get("llamador"),
+            catalogo=catalogo,
+            usuario_modelo=clave_usuario,
+        )
     respuesta = detalle_redaccion["texto"]
     metricas_redaccion = detalle_redaccion.get("metricas")
     for aviso in atendido.get("avisos_similares", []):
@@ -194,6 +326,10 @@ def procesar_mensaje(
         atendido.get("correcciones_ortograficas", []), idioma_efectivo
     ):
         respuesta += "\n" + linea_correccion
+    for conversion in atendido.get("conversiones", []):
+        respuesta += "\n" + conversion
+    for pregunta in atendido.get("preguntas", []):
+        respuesta += "\n" + formatear_pregunta_cantidad(pregunta, catalogo, idioma_efectivo)
     if errores:
         respuesta += "\n" + "\n".join(
             mensaje_error_localizado(error, idioma_efectivo) for error in errores

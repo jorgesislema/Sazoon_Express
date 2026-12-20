@@ -173,6 +173,7 @@ def crear_uagent(catalogo=None):
         mailbox=_valor_entorno("AGENT_MAILBOX").strip().lower() != "false",
     )
     protocolo = Protocol(spec=chat_protocol_spec)
+    sesiones: dict[str, dict] = {}  # P16: memoria por remitente (carrito, últimos 6 mensajes)
 
     @protocolo.on_message(ChatMessage)
     async def manejar_mensaje(ctx: Context, remitente: str, mensaje: ChatMessage):
@@ -197,7 +198,13 @@ def crear_uagent(catalogo=None):
 
         # 3. Pedido con el núcleo, bajo el plazo duro, en un solo mensaje.
         inicio = time.perf_counter()
-        respuesta = await manejar_texto(texto, catalogo, sla_segundos=plazo)
+        respuesta = await manejar_texto(
+            texto,
+            catalogo,
+            sla_segundos=plazo,
+            sesion=sesiones.setdefault(remitente, {}),
+            remitente=remitente,
+        )
         ctx.logger.info(
             "Pedido atendido en %.1f ms (%d caracteres de respuesta)",
             (time.perf_counter() - inicio) * 1000,

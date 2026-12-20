@@ -1,0 +1,28 @@
+# Secretos y entorno (van solo como Secrets/Variables del Space)
+.env
+.env.*
+!.env.example
+.venv/
+venv/
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Repo / pruebas / verificacion: no van a la imagen
+.git/
+tests/
+PROMPTS.md
+prompts/
+verificacion/
+video/
+logs/
+docs/capturas/
+
+# Instaladores y descargas del usuario
+*.exe
+*.msi
+*.zip
+*.7z
+data/raw/*.exe
