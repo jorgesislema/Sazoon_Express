@@ -15,7 +15,7 @@ el flujo avisa con ``MSG_SIN_RECETA`` y sugiere productos populares.
 
 from __future__ import annotations
 
-from sazon.carrito import Carrito
+from sazon.carrito import items_de_carrito
 from sazon.datos import Catalogo
 
 # Fiestas prioritarias del catálogo (con la ñ tal como viene en el JSON).
@@ -23,12 +23,8 @@ FIESTAS_PRIORITARIAS = ("navidad", "año_nuevo")
 
 
 def ids_en_carrito(carrito) -> set[str]:
-    """Ids de producto presentes en el carrito, sea ``Carrito`` o diccionario."""
-    if isinstance(carrito, Carrito):
-        return set(carrito.items)
-    if isinstance(carrito, dict):
-        return set(carrito)
-    raise TypeError("El carrito debe ser un Carrito o un diccionario de id a cantidad.")
+    """Ids de producto presentes en el carrito (acepta formas restauradas)."""
+    return set(items_de_carrito(carrito))
 
 
 def puntaje_receta(receta: dict, ids_carrito: set[str]) -> tuple[int, float]:
