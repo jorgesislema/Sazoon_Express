@@ -62,3 +62,15 @@ La `s` es `test_live_una_sola_llamada_real`, apagada a propósito. Casos cubiert
 - Claves: ningún valor se imprimió en esta tarea; las pruebas usan una credencial falsa de mentira.
 - Datos: `data/raw/` no se editó; `qa_dataset.json` solo se leyó.
 - Plazo del concurso: cierra el sábado 2026-12-19 23:59 hora del Pacífico.
+
+## 8. Adenda: compatibilidad de nombres y una llamada real (2026-12-18)
+
+La persona usuaria puso en `.env` una **segunda cuenta de SenseNova**, con el modelo guardado como `LLM_MODEL` (y un `LLM_MODEL_LIGHT` adicional), en vez del nombre canónico `LLM_MODEL_ID` de P03. Sin tocar ningún valor:
+
+- `obtener_config` ahora acepta alias con prioridad canónica: `LLM_MODEL_ID` > `LLM_MODEL` > `LLM_MODEL_LIGHT` (prueba en `tests/test_llm.py::test_obtener_config_acepta_alias_del_modelo`). Un solo `LLM_API_KEY` y un solo `LLM_BASE_URL` aparecen en el archivo; el host efectivo es `token.sensenova.ai` y el modelo resuelto, `sensenova-6.8-flash`.
+- Se hizo **una sola llamada real** de prueba (equivalente a la prueba `@live`, ejecutada a mano una vez, sin repetir): mensaje "Di solo la palabra: hola" → texto `hola`, modelo `sensenova-6.8-flash`, latencia 2277,243 ms, 37 tokens de entrada, 34 de salida, 14,93 tokens/seg. Ninguna clave se imprimió.
+- Sigue NO VERIFICADO: interpretar un pedido completo y redactar en vivo con este proveedor (requeriría más llamadas, con aprobación). La prueba `@live` de la suite sigue apagada por defecto.
+- **Interpretar y redactar en vivo (mismo día, con aprobación expresa):** dos llamadas más con la segunda cuenta.
+  - Interpretar "1 lb de arroz, comino y achiote" → `modo=modelo`, ítems `viv_001`, `esp_001`, `esp_007` (el modelo eligió achiote líquido, $1.50, en vez de la pepa $0.65 del respaldo), total del programa **$2.70**, latencia **11 726 ms** (37→1086 tokens de entrada por la lista del catálogo en el prompt; 981 de salida). Queda cerca del timeout de 12 s: si el proveedor baja de velocidad, el diseño cae al respaldo sin IA, pero el margen es fino.
+  - Redactar la confirmación de ese carrito → `modo=modelo` (pasó la verificación de total exacto y montos conocidos), latencia **6573 ms**, 901 tokens de entrada y 487 de salida. El texto incluyó un emoji decorativo del modelo (salida en tiempo de ejecución, no del código) y la cruzada de P02 sin cambiar números.
+  - Con esto, el camino en vivo queda probado una vez de punta a punta; la prueba `@live` automática sigue apagada por defecto.
