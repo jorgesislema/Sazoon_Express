@@ -25,9 +25,14 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-TIMEOUT_DEFAULT_SEGUNDOS = 12
-# Límite duro por mensaje completo (interpretar o redactar): 15 segundos.
-PLAZO_MAXIMO_SEGUNDOS = 15.0
+TIMEOUT_DEFAULT_SEGUNDOS = 6
+# Límite duro por mensaje completo (P11 Cambio 5): 12 segundos.
+PLAZO_MAXIMO_SEGUNDOS = 12.0
+
+# Proveedor por defecto y host público de Nebius Token Factory (P12).
+# El id del modelo jamás va en el código: viene de NEBIUS_MODEL_ID.
+PROVEEDOR_DEFAULT = "sensenova"
+NEBIUS_BASE_URL_DEFAULT = "https://api.tokenfactory.nebius.com/v1"
 
 # Nombres de las variables de configuración, en el orden en que se
 # reporta cuáles faltan. Son solo nombres, jamás valores.
@@ -59,17 +64,38 @@ class ConfigLLM:
     hacer ninguna llamada.
     """
 
+    provider: str = PROVEEDOR_DEFAULT
     api_key: str = ""
     base_url: str = ""
     model_id: str = ""
     timeout_seconds: int = TIMEOUT_DEFAULT_SEGUNDOS
+    # Modelo para interpretar (P11 Cambio 3): LLM_MODEL_PARSE, si no el
+    # liviano (LLM_MODEL_LIGHT), si no el principal. Vacío = se resuelve
+    # en obtener_config; al construir a mano se usa model_id.
+    model_parse: str = ""
+    model_light: str = ""
+    # Solo con LLM_REDACT_WITH_MODEL=true el modelo redacta una frase
+    # de apertura (P11 Cambio 4); por defecto manda la plantilla.
+    redact_with_model: bool = False
+
+    def modelo_para_interpretar(self) -> str:
+        """Modelo de parseo: el dedicado, el liviano o el principal, en ese orden."""
+        return self.model_parse or self.model_light or self.model_id
 
     def faltantes(self) -> list[str]:
         """Nombres de las variables que faltan (sin incluir valores)."""
+        modelo = self.model_id or self.model_parse or self.model_light
+        if self.provider == "nebius":
+            pares = [
+                ("NEBIUS_API_KEY", self.api_key),
+                ("NEBIUS_BASE_URL", self.base_url),
+                ("NEBIUS_MODEL_ID", modelo),
+            ]
+            return [nombre for nombre, valor in pares if not str(valor).strip()]
         valores = {
             "LLM_API_KEY": self.api_key,
             "LLM_BASE_URL": self.base_url,
-            "LLM_MODEL_ID": self.model_id,
+            "LLM_MODEL_ID": modelo,
         }
         return [nombre for nombre in VARIABLES_LLM if not str(valores[nombre]).strip()]
 
@@ -115,11 +141,46 @@ def obtener_config(ruta_env: str | Path | None = None) -> ConfigLLM:
     if timeout <= 0:
         timeout = TIMEOUT_DEFAULT_SEGUNDOS
 
+    principal = valor("LLM_MODEL_ID") or valor("LLM_MODEL")
+    liviano = valor("LLM_MODEL_LIGHT")
+    redactar = valor("LLM_REDACT_WITH_MODEL").strip().casefold() in {
+        "true",
+        "1",
+        "yes",
+        "si",
+        "sí",
+    }
+
+    # Una sola decisión (P12 B1): LLM_PROVIDER=nebius usa las variables
+    # NEBIUS_* (host, clave e id del entorno); cualquier otro valor
+    # (incluido vacío) sigue con SenseNova como hasta ahora.
+    proveedor = valor("LLM_PROVIDER").strip().casefold() or PROVEEDOR_DEFAULT
+    if proveedor == "nebius":
+        modelo_nebius = valor("NEBIUS_MODEL_ID")
+        clave_nebius = valor("NEBIUS_API_KEY")
+        return ConfigLLM(
+            provider="nebius",
+            api_key=clave_nebius,
+            base_url=valor("NEBIUS_BASE_URL") or NEBIUS_BASE_URL_DEFAULT,
+            model_id=modelo_nebius,
+            timeout_seconds=timeout,
+            model_parse=modelo_nebius,
+            model_light="",
+            # Con Nebius y clave, el modelo también redacta la frase de
+            # apertura (P12 B3); sin clave no hay llamada posible.
+            redact_with_model=redactar or bool(clave_nebius and modelo_nebius),
+        )
+
     return ConfigLLM(
+        provider=PROVEEDOR_DEFAULT,
         api_key=valor("LLM_API_KEY"),
         base_url=valor("LLM_BASE_URL"),
-        model_id=valor("LLM_MODEL_ID"),
+        # Nombre canónico primero; alias frecuentes de proveedores después.
+        model_id=principal or liviano,
         timeout_seconds=timeout,
+        model_parse=valor("LLM_MODEL_PARSE") or liviano or principal,
+        model_light=liviano,
+        redact_with_model=redactar,
     )
 
 
@@ -212,6 +273,9 @@ def llamar_modelo(
     *,
     transporte=None,
     config: ConfigLLM | None = None,
+    modelo: str | None = None,
+    max_tokens: int | None = None,
+    reasoning_effort: str | None = None,
 ) -> dict:
     """Llama al modelo una vez y devuelve texto y métricas reales.
 
@@ -226,9 +290,15 @@ def llamar_modelo(
     ``transporte`` permite inyectar un falso en pruebas: es una
     función ``(config, payload, timeout) -> dict`` con la forma de
     ``_transporte_http``. Sin inyección, se usa la red real.
+    ``modelo``, ``max_tokens`` y ``reasoning_effort`` son opcionales
+    y solo se incluyen en el payload si vienen (P11 Cambios 2 y 5).
     """
     config = config if config is not None else obtener_config()
+    modelo_efectivo = modelo or config.model_id
     faltan = config.faltantes()
+    if modelo_efectivo:
+        # Hay modelo efectivo (directo, de parseo o liviano): no falta.
+        faltan = [nombre for nombre in faltan if nombre != "LLM_MODEL_ID"]
     if faltan:
         raise ErrorConfiguracionLLM(
             "Falta configuración del modelo: " + ", ".join(faltan) + ". Revisa tu archivo .env."
@@ -240,7 +310,11 @@ def llamar_modelo(
     if timeout_efectivo <= 0:
         raise ValueError("El tiempo límite debe ser mayor que cero.")
 
-    payload = {"model": config.model_id, "messages": mensajes, "temperature": 0}
+    payload = {"model": modelo_efectivo, "messages": mensajes, "temperature": 0}
+    if max_tokens is not None:
+        payload["max_tokens"] = int(max_tokens)
+    if reasoning_effort is not None:
+        payload["reasoning_effort"] = reasoning_effort
     inicio = time.perf_counter()
     try:
         respuesta = (transporte or _transporte_http)(config, payload, timeout_efectivo)
@@ -264,7 +338,7 @@ def llamar_modelo(
 
     return {
         "texto": texto,
-        "modelo": respuesta.get("model") or config.model_id,
+        "modelo": respuesta.get("model") or modelo_efectivo,
         "latencia_ms": latencia_ms,
         "tokens_por_seg": tokens_por_seg,
         "tokens_entrada": tokens_entrada,
