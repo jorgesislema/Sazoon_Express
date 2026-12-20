@@ -692,6 +692,7 @@ def procesar_texto(
                 "de", "por", "favor", "litro", "litros", "libra", "libras",
                 "kilo", "kilos", "funda", "fundas", "paquete", "paquetes",
                 "unidad", "unidades", "si", "yes", "ok", "quiero", "dame", "deme", "denme",
+                "give", "me",
             }
         )
         cantidad_sola = (
@@ -700,13 +701,16 @@ def procesar_texto(
         acepta = (
             es_confirmacion(mensaje)
             or cantidad_sola
-            or bool(tokens_pendiente & {"quiero", "dame", "deme", "denme", "llevo", "add", "want"})
+            or bool(
+                tokens_pendiente
+                & {"quiero", "dame", "deme", "denme", "llevo", "add", "want", "give"}
+            )
             or normalizar(mensaje) == normalizar(nombre_pendiente)
         )
         if (
             otro is not None
             and otro["id"] != producto_pendiente_id
-            and tokens_pendiente & {"quiero", "dame", "deme", "denme", "llevo", "want"}
+            and tokens_pendiente & {"quiero", "dame", "deme", "denme", "llevo", "want", "give"}
             and cantidad_pedida is not None
         ):
             acepta = False  # está pidiendo otro producto por su nombre
