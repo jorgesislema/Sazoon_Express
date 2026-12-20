@@ -39,6 +39,9 @@ tests/
 # Informe y capturas del verificador (P08)
 verificacion/
 
+# Guion y material del video (solo para el usuario)
+video/
+
 # Instaladores y descargas del usuario: nunca al repo (GitHub limita a 100 MB)
 *.exe
 *.msi
