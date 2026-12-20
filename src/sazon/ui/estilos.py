@@ -71,6 +71,17 @@ PIZARRA_DORADO = "#ffd97a"
 MARCO_MADERA = "#6b4226"
 MARCO_TELEFONO = "#17251f"
 
+# Teléfono y pizarra comparten exactamente este alto (mismo tamaño en
+# pantalla): el teléfono es una sola columna continua con marco
+# propio y la pizarra desplaza su lista por dentro.
+ALTO_PANEL = 660
+ALTO_PANEL_PX = f"{ALTO_PANEL}px"
+
+# Alto máximo del panel «Tu canasta» dentro del teléfono (desplaza por
+# dentro si hay muchas líneas); ``app.py`` lo usa para repartir el
+# alto del historial sin que el teléfono se corte.
+ALTO_CANASTA_MAX = 124
+
 
 def css_para_tema(tema: str, fondo_uri: str | None = None) -> str:
     """CSS completo de burbujas y pizarra para el tema dado.
@@ -101,43 +112,86 @@ def css_para_tema(tema: str, fondo_uri: str | None = None) -> str:
         # Etiquetas y títulos legibles en ambos temas (corrección modo oscuro).
         f'[data-testid="stAppViewContainer"] h1,[data-testid="stAppViewContainer"] h2,'
         f'[data-testid="stAppViewContainer"] h3,[data-testid="stWidgetLabel"] p,'
-        f'[data-testid="stToggle"] label p,[data-testid="stTextInput"] label p,'
+        f'[data-testid="stCheckbox"] label p,[data-testid="stTextInput"] label p,'
         f'[data-testid="stCaptionContainer"] p{{color:{c["etiqueta"]} !important;}}'
         f'[data-testid="stTextInput"] input{{background:{c["input_fondo"]} !important;'
-        f'color:{c["input_texto"]} !important;border:1px solid {c["input_borde"]} !important;}}'
+        f'color:{c["input_texto"]} !important;border:1px solid {c["input_borde"]} !important;'
+        "height:42px;font-size:1rem !important;}"
         "[data-testid=\"stTextInput\"] input::placeholder{color:#8a917f !important;}"
+        # Caja de escritura del teléfono: letra grande y bien visible, con
+        # lo que se escribe siempre a la vista (varias líneas visibles).
+        f'[data-testid="stTextArea"] textarea{{background:{c["input_fondo"]} !important;'
+        f'color:{c["input_texto"]} !important;border:1px solid {c["input_borde"]} !important;'
+        "font-size:1rem !important;line-height:1.35 !important;"
+        "border-radius:20px !important;padding:.55rem .9rem !important;}}"
+        '[data-testid="stTextArea"] textarea::placeholder{color:#8a917f !important;}'
         # Píldoras tras textos sobre la foto (pie del carrito e interruptores):
         # se leen perfecto proyectados, en claro y en oscuro.
         f'[data-testid="stCaptionContainer"] p{{background:{c["pildora_fondo"]};'
         f'color:{c["pildora_texto"]} !important;border-radius:999px;'
         f'border:1px solid {c["pildora_borde"]};box-shadow:0 1px 4px rgba(0,0,0,.18);'
         "padding:.28rem .85rem;display:inline-block;}"
-        f'[data-testid="stToggle"] p{{background:{c["pildora_fondo"]} !important;'
+        f'[data-testid="stCheckbox"] p{{background:{c["pildora_fondo"]} !important;'
         f'color:{c["pildora_texto"]} !important;border-radius:999px;'
         f'border:1px solid {c["pildora_borde"]} !important;box-shadow:0 1px 4px rgba(0,0,0,.18);'
         "padding:.28rem .8rem;}"
         # El botón Enviar del formulario va blanco en ambos temas (texto oscuro).
         '[data-testid="stFormSubmitButton"] button{background:#ffffff !important;'
-        "border:1px solid #cfc3a5 !important;}"
-        # Teléfono: encabezado, estado, avatar, cuerpo y formulario inferior.
+        "border:1px solid #cfc3a5 !important;height:42px;}"
+        # Teléfono continuo: la columna entera lleva el marco (ver abajo);
+        # encabezado, cuerpo, canasta y formulario van sin borde propio ni
+        # huecos entre bloques, para que el teléfono nunca se vea cortado.
         ".sa-wa-header{box-sizing:border-box;background:#075e54;color:#ffffff;"
-        f"border:6px solid {MARCO_TELEFONO};border-bottom:none;border-radius:34px 34px 0 0;"
-        "padding:.45rem .9rem .65rem;max-width:440px;margin:0 auto;}"
-        ".sa-status{display:flex;justify-content:space-between;font-size:.68rem;"
-        "opacity:.85;padding:0 .3rem .3rem;letter-spacing:.08em;}"
+        "padding:.45rem .9rem .8rem;}"
+        ".sa-status{display:flex;justify-content:space-between;align-items:center;"
+        "font-size:.68rem;opacity:.9;padding:0 .3rem .35rem;letter-spacing:.08em;}"
+        ".sa-notch{width:82px;height:15px;background:#0b141a;border-radius:999px;flex:none;}"
         ".sa-wa-title-row{display:flex;align-items:center;gap:.6rem;}"
+        ".sa-back{font-size:1.6rem;line-height:1;opacity:.9;flex:none;}"
+        ".sa-wa-icons{margin-left:auto;display:flex;gap:.65rem;align-items:center;"
+        "font-size:.95rem;opacity:.95;flex:none;}"
         ".sa-avatar{width:38px;height:38px;border-radius:50%;background:#ffffff;"
         "display:flex;align-items:center;justify-content:center;font-size:1.15rem;flex:none;}"
-        ".sa-wa-name{font-weight:700;line-height:1.15;font-size:1rem;}"
-        ".sa-wa-sub{font-size:.75rem;opacity:.85;line-height:1.2;}"
-        ".sa-wa-flag{margin-left:auto;font-size:1rem;}"
+        ".sa-wa-name{display:block;font-weight:700;line-height:1.2;font-size:1rem;}"
+        ".sa-wa-sub{display:block;font-size:.75rem;opacity:.85;line-height:1.3;}"
+        ".sa-wa-flag{font-size:1rem;flex:none;}"
         f".sa-wa-body{{box-sizing:border-box;background:{c['fondo_telefono']};"
-        f"border:6px solid {MARCO_TELEFONO};border-top:none;border-bottom:none;"
+        "background-image:radial-gradient(rgba(0,0,0,.05) 1px,transparent 1.4px);"
+        "background-size:22px 22px;"
         "padding:.8rem;display:flex;flex-direction:column;gap:.5rem;"
-        "max-width:440px;min-height:300px;margin:0 auto;}"
-        '[data-testid="stForm"]{box-sizing:border-box;'
-        f"background:{c['fondo_telefono']};border:6px solid {MARCO_TELEFONO};border-top:none;"
-        "border-radius:0 0 34px 34px;max-width:440px;margin:0 auto;padding:.4rem .7rem .7rem;}"
+        "overflow:visible;}"
+        # La columna del teléfono como marco único: mismo alto que la
+        # pizarra, esquinas redondeadas y bloques pegados sin huecos.
+        'div[data-testid="stColumn"]:has(.sa-wa-header){box-sizing:border-box;'
+        f"background:{c['fondo_telefono']};border:6px solid {MARCO_TELEFONO};"
+        f"border-radius:34px;height:{ALTO_PANEL_PX};max-height:{ALTO_PANEL_PX};"
+        "overflow:hidden;padding:0 !important;}"
+        # Solo el bloque superior de la columna: los bloques anidados
+        # (tarjeta de sugerencias, filas de botones) conservan su aire.
+        'div[data-testid="stColumn"]:has(.sa-wa-header) > [data-testid="stVerticalBlock"]'
+        "{gap:0 !important;}"
+        'div[data-testid="stColumn"]:has(.sa-wa-header) > [data-testid="stVerticalBlock"]'
+        ' > [data-testid="stElementContainer"]'
+        "{margin:0 !important;}"
+        f".sa-canasta{{box-sizing:border-box;background:{c['fondo_telefono']};"
+        f"border-top:1px solid {c['borde']};color:{c['texto']};"
+        f"max-height:{ALTO_CANASTA_MAX}px;overflow-y:auto;"
+        "padding:.5rem .8rem;font-size:.92rem;line-height:1.35;}"
+        ".sa-canasta-titulo{font-weight:700;margin-bottom:.2rem;}"
+        ".sa-insignia{font-size:.72rem;text-align:center;opacity:.85;"
+        f"color:{c['texto']};min-height:1.4rem;padding:.15rem .5rem;}}"
+        ".sa-canasta-total{font-weight:700;}"
+        '[data-testid="stVerticalBlock"]:has(.sa-wa-body){scrollbar-width:thin;'
+        "scrollbar-color:#1f7a4c transparent;border:none !important;"
+        "box-shadow:none !important;background:transparent;}"
+        '[data-testid="stVerticalBlock"]:has(.sa-wa-body)::-webkit-scrollbar{width:9px;}'
+        '[data-testid="stVerticalBlock"]:has(.sa-wa-body)::-webkit-scrollbar-thumb'
+        "{background:#1f7a4c;border-radius:999px;}"
+        '[data-testid="stVerticalBlock"]:has(.sa-wa-body)::-webkit-scrollbar-track'
+        "{background:transparent;}"
+        '[data-testid="stForm"]{box-sizing:border-box;margin:0;'
+        f"background:{c['fondo_telefono']};border:none;border-top:1px solid {c['borde']};"
+        "padding:.4rem .7rem .4rem;}"
         ".sa-bubble{max-width:82%;padding:.55rem .75rem;border-radius:12px;"
         f"font-size:.95rem;line-height:1.35;color:{c['texto']};"
         "box-shadow:0 1px 2px rgba(0,0,0,.18);white-space:normal;}"
@@ -158,7 +212,14 @@ def css_para_tema(tema: str, fondo_uri: str | None = None) -> str:
         # categorías dentro del mismo marco de madera continuo.
         'div[data-testid="stColumn"]:has(.sa-board-title){box-sizing:border-box;'
         f"background:{PIZARRA_FONDO};border:8px solid {MARCO_MADERA};border-radius:18px;"
-        "padding:1rem 1rem 1.1rem;}"
+        f"padding:1rem 1rem 1.1rem;height:{ALTO_PANEL_PX};max-height:{ALTO_PANEL_PX};"
+        "overflow-y:auto;"
+        "scrollbar-width:thin;scrollbar-color:#8a5a33 transparent;}"
+        'div[data-testid="stColumn"]:has(.sa-board-title)::-webkit-scrollbar{width:11px;}'
+        'div[data-testid="stColumn"]:has(.sa-board-title)::-webkit-scrollbar-thumb'
+        f"{{background:{MARCO_MADERA};border-radius:999px;}}"
+        'div[data-testid="stColumn"]:has(.sa-board-title)::-webkit-scrollbar-track'
+        "{background:transparent;}"
         'div[data-testid="stColumn"]:has(.sa-board-title) [data-testid="stWidgetLabel"] p'
         f"{{color:{PIZARRA_TIZA} !important;font-family:'Patrick Hand','Kalam',cursive;}}"
         'div[data-testid="stColumn"]:has(.sa-board-title) [data-testid="stTextInput"] input'
@@ -189,12 +250,18 @@ def css_para_tema(tema: str, fondo_uri: str | None = None) -> str:
         # Tarjeta de venta sugerida: crema casi opaca, texto siempre oscuro.
         '[data-testid="stColumn"] [data-testid="stLayoutWrapper"]:has(.sa-sugerida-titulo)'
         "{background:rgba(255,255,255,.88);border:1px solid #e7dbc0;border-radius:12px;"
-        "padding:12px;max-width:440px;margin:0 auto;box-sizing:border-box;}"
-        '[data-testid="stColumn"] [data-testid="stLayoutWrapper"]:has(.sa-sugerida-titulo) p'
+        "padding:12px;box-sizing:border-box;}"
+        '[data-testid="stColumn"] [data-testid="stLayoutWrapper"]:has(.sa-sugerida-titulo) p,'
+        '[data-testid="stColumn"] [data-testid="stLayoutWrapper"]:has(.sa-sugerida-titulo) li'
         "{color:#24301f !important;}"
         ".sa-sugerida-titulo{color:#24301f;font-weight:700;margin-bottom:.4rem;}"
-        # Botones secundarios discretos por defecto (Vaciar carrito):
-        # transparentes, borde fino y texto rojo suave; no compiten con pagar.
+        # El contenedor del chat también envuelve a la tarjeta sugerida:
+        # se le quita el fondo crema para que no pinte todo el historial.
+        '[data-testid="stColumn"] [data-testid="stLayoutWrapper"]:has(.sa-wa-body)'
+        "{background:transparent !important;border:none !important;"
+        "padding:0 !important;box-shadow:none !important;}"
+        # Botón secundario discreto por defecto (Limpiar carro):
+        # transparente, borde fino y texto rojo suave; no compite con pagar.
         'button[data-testid="stBaseButton-secondary"]{background:transparent !important;'
         "border:1px solid #b7a583 !important;box-shadow:none !important;min-height:0;}"
         'button[data-testid="stBaseButton-secondary"] p{color:#a35a5a !important;font-weight:600;}'
@@ -206,9 +273,10 @@ def css_para_tema(tema: str, fondo_uri: str | None = None) -> str:
         'div[data-testid="stColumn"]:has(.sa-board-title) button[data-testid="stBaseButton-secondary"] p,'
         '[data-testid="stColumn"] [data-testid="stLayoutWrapper"]:has(.sa-sugerida-titulo) '
         'button[data-testid="stBaseButton-secondary"] p{color:#ffffff !important;font-weight:700;}'
-        # Botón de WhatsApp verde brillante.
-        '[data-testid="stLinkButton"] a{background:#22c55e !important;color:#ffffff !important;'
-        "border-radius:12px;font-weight:700;}"
+        # El rótulo «+ Agregar» / «✓ Agregado» se lee entero, sin truncarse.
+        'div[data-testid="stColumn"]:has(.sa-board-title) button[data-testid="stBaseButton-secondary"] p,'
+        '[data-testid="stColumn"] [data-testid="stLayoutWrapper"]:has(.sa-sugerida-titulo) '
+        'button[data-testid="stBaseButton-secondary"] p{font-size:.88rem !important;white-space:nowrap;}'
         "</style>"
     )
 
@@ -232,6 +300,28 @@ def cuerpo_telefono_html(mensajes: list[dict]) -> str:
     return f'<div class="sa-wa-body">{burbujas}</div>'
 
 
+def canasta_html(titulo: str, lineas: list[str], total_texto: str = "", vacia_texto: str = "") -> str:
+    """Panel «Tu canasta» dentro del teléfono: líneas que van sumando y total.
+
+    Sin líneas muestra ``vacia_texto``; con líneas, cada una escapada y
+    el total en negrita al final. El alto lo capa ``.sa-canasta``.
+    """
+    if lineas:
+        cuerpo = "".join(f"<div>{html.escape(linea)}</div>" for linea in lineas)
+        total = (
+            f'<div class="sa-canasta-total">{html.escape(total_texto)}</div>' if total_texto else ""
+        )
+    else:
+        cuerpo = f"<div>{html.escape(vacia_texto)}</div>"
+        total = ""
+    return (
+        '<div class="sa-canasta">'
+        f'<div class="sa-canasta-titulo">{html.escape(titulo)}:</div>'
+        f"{cuerpo}{total}"
+        "</div>"
+    )
+
+
 def cabecera_telefono_html(titulo: str, subtitulo: str = "") -> str:
     """Encabezado del teléfono: barra de estado, avatar, nombre y bandera."""
     subtitulo_html = (
@@ -239,10 +329,13 @@ def cabecera_telefono_html(titulo: str, subtitulo: str = "") -> str:
     )
     return (
         '<div class="sa-wa-header">'
-        '<div class="sa-status"><span></span><span>5G ▂▄▆█</span></div>'
+        '<div class="sa-status"><span>9:41</span><span class="sa-notch"></span>'
+        "<span>5G ▂▄▆█</span></div>"
         '<div class="sa-wa-title-row">'
+        '<span class="sa-back">‹</span>'
         f'<span class="sa-avatar">{AVATAR_TIENDA}</span>'
         f'<span><span class="sa-wa-name">{html.escape(titulo)}</span>{subtitulo_html}</span>'
+        '<span class="sa-wa-icons"><span>☎</span><span>⋮</span></span>'
         f'<span class="sa-wa-flag">{BANDERA_ECUADOR}</span>'
         "</div>"
         "</div>"
