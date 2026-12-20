@@ -21,6 +21,27 @@ ERR_PRODUCTO = "No encontré ese producto en SaborAndino."
 ERR_CANTIDAD = "La cantidad debe ser 1 o más."
 ERR_STOCK = "Solo tenemos {stock} disponibles de {nombre}."
 
+# Los mismos mensajes fijos en inglés, para responder en el idioma
+# elegido sin que queden restos en español (los montos no cambian:
+# solo se traduce la frase, el {stock} sale del mismo error).
+ERR_PRODUCTO_EN = "I couldn't find that product at SaborAndino."
+ERR_CANTIDAD_EN = "Quantity must be 1 or more."
+ERR_STOCK_EN = "Only {stock} available of {nombre}."
+
+
+def mensaje_error_localizado(error: str, idioma: str = "es") -> str:
+    """Traduce un mensaje fijo de error (P01) al idioma dado, si aplica."""
+    if idioma != "en":
+        return error
+    if error == ERR_PRODUCTO:
+        return ERR_PRODUCTO_EN
+    if error == ERR_CANTIDAD:
+        return ERR_CANTIDAD_EN
+    coincidencia = re.match(r"Solo tenemos (\d+) disponibles de (.+)\.$", str(error))
+    if coincidencia:
+        return ERR_STOCK_EN.format(stock=coincidencia.group(1), nombre=coincidencia.group(2))
+    return error
+
 # Un centavo: todo monto se redondea a dos decimales.
 CENTAVO = Decimal("0.01")
 
