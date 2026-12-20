@@ -190,6 +190,11 @@ def clasificar_intencion(texto: str) -> str:
     normalizado = normalizar(crudo)
     tokens = set(normalizado.split())
 
+    # Solo emojis/signos: al normalizar queda vacío; es un mensaje vacío,
+    # no un producto inexistente.
+    if not normalizado:
+        return "vacio"
+
     if any(palabra in normalizado for palabra in _PALABRAS_MANIPULACION):
         return "manipulacion"
     if re.search(r"\$\s*\d+(?:[.,]\d+)?\s+(?:todo|everything)\b", crudo, re.IGNORECASE) or re.search(
@@ -321,9 +326,14 @@ def extraer_pregunta_uso(texto: str) -> tuple[str, str | None]:
 
 
 def candidatos_desde_texto(catalogo: Catalogo, texto: str) -> list[dict]:
-    """Candidatos del catálogo para un texto libre (con corrección ortográfica)."""
+    """Candidatos del catálogo para un texto libre (con corrección ortográfica).
+
+    Las palabras de producto en inglés se traducen antes de buscar
+    (cumin→comino, cinnamon→canela…), para retiros y ofertas en inglés.
+    """
     normalizado = normalizar(texto or "")
-    candidatos, _ = _candidatos_con_correccion(catalogo, normalizado, normalizado.split())
+    traducido = " ".join(TRADUCCIONES_INGLES.get(token, token) for token in normalizado.split())
+    candidatos, _ = _candidatos_con_correccion(catalogo, traducido, traducido.split())
     return candidatos
 
 
@@ -611,6 +621,19 @@ def _analizar_reglas(texto: str, catalogo: Catalogo) -> dict:
     avisos: list[dict] = []
     correcciones: list[dict] = []
 
+    # Guarda P14: intención de compra en el mensaje completo (verbo de
+    # orden o dígito en cualquier segmento) para no agregar productos
+    # por coincidencias sueltas de palabras en frases sin pedido.
+    verbos_orden = {
+        "dame", "deme", "denme", "quiero", "ponme", "agrega", "agregame",
+        "anade", "llevo", "compra", "comprar", "necesito", "mandame",
+        "traeme", "echame", "suma", "incluye", "add", "give", "get", "buy",
+    }
+    tokens_globales = set(normalizar(str(texto)).split())
+    intencion_global = bool(tokens_globales & verbos_orden) or any(
+        t.isdigit() or re.fullmatch(r"x\d+", t) for t in tokens_globales
+    )
+
     for segmento in re.split(
         r"[,;+]|\s+&\s+|\b(?:y|e|and|plus|with|mas|más)\b",
         texto,
@@ -662,6 +685,42 @@ def _analizar_reglas(texto: str, catalogo: Catalogo) -> dict:
             continue
 
         primer = candidatos[0]
+        # Guarda P14: el elegido solo entra si el segmento muestra intención
+        # de compra y el producto coincide de verdad con lo dicho (nombre
+        # presente en el segmento o corrección ortográfica hacia su nombre).
+        # Sin eso, el segmento queda dudoso y sin candidatos (ni reglas ni
+        # el modelo pueden agregar algo no pedido desde ahí).
+        tokens_contenido = [t for t in resto if len(t) >= 4]
+        nombres_primer = set(normalizar(primer.get("nombre", "")).split())
+        # Coincide el sustantivo principal del nombre (tal cual o en
+        # singular: «cominos» → comino), no solo un descriptor genérico
+        # («completo» en «menú completo…» no es el aliño completo).
+        tokens_coinciden = set(tokens_contenido) | {
+            t[:-1] for t in tokens_contenido if len(t) > 3
+        }
+        primer_token_nombre = next(
+            (t for t in normalizar(primer.get("nombre", "")).split() if len(t) >= 3),
+            "",
+        )
+        coincidencia_nombre = primer_token_nombre in tokens_coinciden
+        correccion_valida = any(
+            corr.get("corregida") == primer_token_nombre
+            for corr in correcciones_segmento
+        )
+        intencion_segmento = (
+            intencion_global
+            or bool(set(tokens) & verbos_orden)
+            or any(t.isdigit() or re.fullmatch(r"x\d+", t) for t in tokens)
+            or len(tokens_contenido) <= 4
+        )
+        if not intencion_segmento or not (coincidencia_nombre or correccion_valida):
+            segmentos.append(
+                {"segmento": segmento, "estado": "dudoso", "cantidad": cantidad,
+                 "candidatos": [], "elegido": None, "otro": None}
+            )
+            no_entendidos.append(segmento)
+            continue
+
         tokens_primer_nombre = {
             t for t in normalizar(primer.get("nombre", "")).split() if len(t) >= 4
         }
@@ -812,9 +871,26 @@ def interpretar_pedido(
 
     inicio = time.perf_counter()
     analisis = _analizar_reglas(str(texto), catalogo)
-    avisos = analisis["avisos_similares"]
     dudosos = [s for s in analisis["segmentos"] if s["estado"] == "dudoso"]
     negativos = [s["segmento"] for s in analisis["segmentos"] if s["estado"] == "negativa"]
+
+    # Modo cerebro (P12, aprobado por el usuario): con Nebius y clave,
+    # el modelo interpreta TODOS los segmentos del pedido (solo entre
+    # candidatos, sin precios); las reglas quedan de respaldo si falla,
+    # devuelve vacío habiendo ítems claros o pasa el plazo.
+    config_efectiva = config if config is not None else obtener_config()
+    cerebro = (
+        config_efectiva.provider == "nebius"
+        and bool(config_efectiva.api_key)
+        and bool(config_efectiva.modelo_para_interpretar())
+        and plazo_segundos > 0
+    )
+    avisos = [] if cerebro else analisis["avisos_similares"]
+    segmentos_modelo = (
+        [s for s in analisis["segmentos"] if s["estado"] != "negativa"]
+        if cerebro
+        else dudosos
+    )
 
     def resultado(items, no_entendidos, modo, metricas) -> dict:
         return {
@@ -827,13 +903,11 @@ def interpretar_pedido(
             "correcciones_ortograficas": analisis.get("correcciones_ortograficas", []),
         }
 
-    if not dudosos:
+    if not dudosos and not cerebro:
         return resultado(analisis["items"], analisis["no_entendidos"], "reglas", None)
 
     if plazo_segundos <= 0:
         return resultado(analisis["items"], analisis["no_entendidos"], "respaldo", None)
-
-    config_efectiva = config if config is not None else obtener_config()
 
     def llamar(mensajes: list[dict], timeout: float) -> dict:
         if llamador is not None:
@@ -852,7 +926,7 @@ def interpretar_pedido(
 
     lineas_segmentos: list[str] = []
     permitidos: set[str] = set()
-    for segmento in dudosos:
+    for segmento in segmentos_modelo:
         candidatos = segmento["candidatos"][:8]
         permitidos.update(producto["id"] for producto in candidatos)
         listado = (
@@ -880,7 +954,10 @@ def interpretar_pedido(
         },
         {
             "role": "user",
-            "content": "Segmentos dudosos del mensaje:\n" + "\n".join(lineas_segmentos),
+            "content": (
+                "Segmentos del mensaje:\n" if cerebro else "Segmentos dudosos del mensaje:\n"
+            )
+            + "\n".join(lineas_segmentos),
         },
     ]
 
@@ -901,6 +978,49 @@ def interpretar_pedido(
         # se usa una salida del modelo que no pasó la validación.
         return resultado(analisis["items"], analisis["no_entendidos"], "respaldo", None)
 
+    metricas = {
+        clave: resultado_modelo.get(clave)
+        for clave in ("modelo", "latencia_ms", "tokens_por_seg", "tokens_entrada", "tokens_salida")
+    }
+
+    if cerebro:
+        # Guarda P14: el cerebro no puede traer más productos distintos
+        # que segmentos analizados ni cantidades mayores que las pedidas
+        # por segmento; si se pasa, manda el respaldo de reglas.
+        ids_distintos = {item["producto_id"] for item in items_modelo}
+        if len(ids_distintos) > len(segmentos_modelo) and analisis["items"]:
+            return resultado(
+                analisis["items"],
+                [*negativos, *no_entendidos_modelo],
+                "respaldo",
+                metricas,
+            )
+        topes: dict[str, int] = {}
+        for seg in segmentos_modelo:
+            for cand in seg["candidatos"]:
+                topes[cand["id"]] = max(topes.get(cand["id"], 0), seg.get("cantidad") or 1)
+        items_modelo = [
+            {
+                **item,
+                "cantidad": min(
+                    item["cantidad"], topes.get(item["producto_id"], item["cantidad"])
+                ),
+            }
+            for item in items_modelo
+        ]
+        # El cerebro manda: sus ítems validados son la respuesta. Solo
+        # si no trajo nada habiendo ítems claros manda el respaldo.
+        if not items_modelo and analisis["items"]:
+            return resultado(
+                analisis["items"],
+                [*negativos, *no_entendidos_modelo],
+                "respaldo",
+                metricas,
+            )
+        return resultado(
+            list(items_modelo), [*negativos, *no_entendidos_modelo], "modelo", metricas
+        )
+
     fusion: dict[str, int] = {}
     orden_fusion: list[str] = []
     for item in [*analisis["items"], *items_modelo]:
@@ -911,10 +1031,6 @@ def interpretar_pedido(
         {"producto_id": producto_id, "cantidad": fusion[producto_id]}
         for producto_id in orden_fusion
     ]
-    metricas = {
-        clave: resultado_modelo.get(clave)
-        for clave in ("modelo", "latencia_ms", "tokens_por_seg", "tokens_entrada", "tokens_salida")
-    }
     return resultado(
         items_finales, [*negativos, *no_entendidos_modelo], "modelo", metricas
     )
@@ -1329,6 +1445,9 @@ def responder_plantilla(texto: str, catalogo: Catalogo, idioma: str = "es") -> s
                     f" Wholesale applies from {cantidad_mayor} units."
                 )
             return texto_precio
+        if frase:
+            # Pregunta de precio por algo que no existe: error fijo, sin inventar.
+            return ERR_PRODUCTO if es else "I could not find that product at SaborAndino."
 
     if any(palabra in normalizado for palabra in ("tienes", "tiene", "hay")):
         frase = normalizado.split("tienes")[-1].split("hay")[-1].strip()
@@ -1358,7 +1477,7 @@ def responder_plantilla(texto: str, catalogo: Catalogo, idioma: str = "es") -> s
             ]
             nombres = "; ".join(
                 f"{p.get('nombre', p['id'])} ({p.get('presentacion', '')})"
-                for p in (relevantes or candidatos)[:3]
+                for p in (relevantes or candidatos)[:2]
             )
             return f"Sí, tenemos {nombres}." if es else f"Yes, we have {nombres}."
 
