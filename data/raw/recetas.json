@@ -7,6 +7,7 @@
     {
       "id": "rec_001",
       "nombre": "Arroz amarillo navideño",
+      "nombre_en": "Christmas yellow rice",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 4,
       "tiempo_minutos": 25,
@@ -14,12 +15,15 @@
       "ingredientes_tienda": [{ "id": "viv_001", "cantidad": "2 tazas de arroz" }, { "id": "viv_005", "cantidad": "2 cucharadas" }, { "id": "esp_006", "cantidad": "1 cucharada de pepas" }, { "id": "esp_001", "cantidad": "½ cucharadita" }, { "id": "esp_009", "cantidad": "1 cubo" }],
       "extras_tienda": [{ "id": "viv_002", "nota": "saco 2 kg para familias grandes" }, { "id": "viv_003", "nota": "saco 5 kg para eventos" }, { "id": "esp_007", "nota": "achiote líquido: reemplaza la pepa, más rápido" }],
       "extras_casa": ["sal", "4 tazas de agua", "cebolla larga (opcional)"],
+      "extras_en": ["salt", "4 cups of water", "green onion (optional)"],
       "pasos": ["Calienta el aceite con las pepas de achiote 2 min y cuela (o usa achiote líquido).", "Sofríe el arroz con el comino 1 minuto.", "Agrega agua y el cubo de caldo; disuelve.", "Cocina tapado a fuego bajo 18–20 min hasta que grane."],
+      "pasos_en": ["Heat the oil with the achiote seeds for 2 min and strain (or use liquid achiote).", "Sauté the rice with the cumin for 1 minute.", "Add water and the broth cube; dissolve.", "Cook covered over low heat for 18–20 min until the rice grains separate."],
       "combina_con": ["rec_002", "rec_003"]
     },
     {
       "id": "rec_002",
       "nombre": "Seco de pollo navideño",
+      "nombre_en": "Christmas chicken stew",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 6,
       "tiempo_minutos": 50,
@@ -27,12 +31,15 @@
       "ingredientes_tienda": [{ "id": "car_002", "cantidad": "2 libras en presas" }, { "id": "viv_005", "cantidad": "2 cucharadas" }, { "id": "esp_001", "cantidad": "1 cucharadita" }, { "id": "esp_004", "cantidad": "1 cucharadita" }, { "id": "esp_008", "cantidad": "2 cucharadas" }, { "id": "esp_007", "cantidad": "1 cucharada" }],
       "extras_tienda": [{ "id": "car_001", "nota": "pollo entero troceado, más rendidor" }, { "id": "car_003", "nota": "filetes sin hueso, cocción más corta" }, { "id": "car_004", "nota": "mollejas: dan cuerpo al guiso" }, { "id": "esp_002", "nota": "comino grande si cocinas para muchos" }, { "id": "esp_005", "nota": "ajo comercial para eventos" }, { "id": "esp_006", "nota": "pepa de achiote en vez del líquido" }, { "id": "esp_014", "nota": "pizca de cúrcuma: color dorado extra (opcional)" }],
       "extras_casa": ["cebolla", "tomate", "pimiento", "sal", "agua o cerveza", "cilantro"],
+      "extras_en": ["onion", "tomato", "bell pepper", "salt", "water or beer", "cilantro"],
       "pasos": ["Sazona el pollo con aliño, comino y ajo.", "Dóralo en aceite con achiote a fuego medio.", "Agrega cebolla y tomate licuados; sala.", "Tapa y cocina a fuego bajo 30–35 min.", "Sirve con arroz amarillo y cilantro."],
+      "pasos_en": ["Season the chicken with seasoning blend, cumin and garlic.", "Brown it in oil with achiote over medium heat.", "Add blended onion and tomato; add salt.", "Cover and cook over low heat for 30–35 min.", "Serve with yellow rice and cilantro."],
       "combina_con": ["rec_001"]
     },
     {
       "id": "rec_003",
       "nombre": "Cerdo al horno navideño (pernil o costillas)",
+      "nombre_en": "Christmas roast pork (leg or ribs)",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 8,
       "tiempo_minutos": 120,
@@ -40,12 +47,15 @@
       "ingredientes_tienda": [{ "id": "car_010", "cantidad": "3 libras de pulpa en un trozo" }, { "id": "esp_018", "cantidad": "3 cucharadas" }, { "id": "esp_001", "cantidad": "1 cucharada" }, { "id": "esp_003", "cantidad": "1 cucharadita" }, { "id": "esp_013", "cantidad": "4 clavos machacados" }, { "id": "esp_011", "cantidad": "2 hojas" }],
       "extras_tienda": [{ "id": "car_009", "nota": "costillas: misma marinada, horno 90 min" }, { "id": "car_008", "nota": "chuletas: reduce el horno a 45 min" }, { "id": "esp_002", "nota": "comino grande para marinadas abundantes" }, { "id": "esp_004", "nota": "ajo en polvo si no tienes el de aceite" }, { "id": "esp_005", "nota": "ajo comercial para eventos" }],
       "extras_casa": ["sal", "jugo de naranja o cerveza", "panela o miel (opcional para glasear)"],
+      "extras_en": ["salt", "orange juice or beer", "panela or honey (optional for glazing)"],
       "pasos": ["Marina el cerdo con ajo, comino, pimienta y clavos (2 h o toda la noche).", "Coloca en fuente con laurel y un chorro de jugo.", "Horna tapado a 180 °C por 90 min.", "Destapa, sube a 220 °C y dora 15–20 min.", "Reposa 10 min antes de cortar."],
+      "pasos_en": ["Marinate the pork with garlic, cumin, pepper and cloves (2 h or overnight).", "Place in a roasting pan with bay leaves and a splash of juice.", "Roast covered at 180 °C for 90 min.", "Uncover, raise to 220 °C and brown for 15–20 min.", "Rest 10 min before slicing."],
       "combina_con": ["rec_001", "rec_004"]
     },
     {
       "id": "rec_004",
       "nombre": "Pristiños con miel de canela y clavo",
+      "nombre_en": "Pristiños with cinnamon and clove honey",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 6,
       "tiempo_minutos": 60,
@@ -53,12 +63,15 @@
       "ingredientes_tienda": [{ "id": "viv_010", "cantidad": "1 libra (2 tazas)" }, { "id": "viv_006", "cantidad": "2 huevos" }, { "id": "lac_008", "cantidad": "2 cucharadas derretidas" }, { "id": "viv_005", "cantidad": "para freír" }, { "id": "viv_004", "cantidad": "1 taza para la miel" }, { "id": "esp_012", "cantidad": "2 ramas" }, { "id": "esp_013", "cantidad": "4 clavos" }, { "id": "esp_016", "cantidad": "1 cucharada para espolvorear" }],
       "extras_tienda": [],
       "extras_casa": ["sal", "agua", "panela (opcional, miel más oscura)"],
+      "extras_en": ["salt", "water", "panela (optional, darker honey)"],
       "pasos": ["Amasa harina, huevos, mantequilla y pizca de sal; reposa 20 min.", "Estira delgado, corta rombos y forma los pristiños.", "Fríe en aceite caliente hasta dorar.", "Miel: hierve azúcar, 1 taza de agua, canela y clavos 10–15 min hasta espesar.", "Baña los pristiños y espolvorea ajonjolí."],
+      "pasos_en": ["Knead the flour, eggs, butter and a pinch of salt; rest 20 min.", "Roll out thin, cut into diamonds and shape the pristiños.", "Fry in hot oil until golden.", "Honey: boil sugar, 1 cup of water, cinnamon and cloves for 10–15 min until thickened.", "Coat the pristiños and sprinkle with sesame seeds."],
       "combina_con": ["rec_005"]
     },
     {
       "id": "rec_005",
       "nombre": "Rompopo (ponche navideño)",
+      "nombre_en": "Rompopo (Christmas punch)",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 8,
       "tiempo_minutos": 25,
@@ -66,12 +79,15 @@
       "ingredientes_tienda": [{ "id": "viv_007", "cantidad": "1 litro" }, { "id": "viv_006", "cantidad": "4 yemas" }, { "id": "viv_004", "cantidad": "½ taza" }, { "id": "esp_012", "cantidad": "2 ramas" }, { "id": "esp_013", "cantidad": "4 clavos" }, { "id": "lac_007", "cantidad": "½ taza" }],
       "extras_tienda": [],
       "extras_casa": ["vainilla", "pizca de sal", "ron o trago (opcional, solo adultos)"],
+      "extras_en": ["vanilla", "pinch of salt", "rum or liquor (optional, adults only)"],
       "pasos": ["Hierve la leche con canela y clavos; deja infusionar 10 min y cuela.", "Bate las yemas con el azúcar hasta cremar.", "Templa con la leche caliente y cocina a fuego bajo sin hervir, moviendo.", "Agrega crema de leche y vainilla; enfría y sirve frío."],
+      "pasos_en": ["Boil the milk with cinnamon and cloves; let it steep for 10 min and strain.", "Whisk the yolks with the sugar until creamy.", "Temper with the hot milk and cook over low heat without boiling, stirring.", "Add cream and vanilla; chill and serve cold."],
       "combina_con": ["rec_004", "rec_006"]
     },
     {
       "id": "rec_006",
       "nombre": "Buñuelos de viento con miel",
+      "nombre_en": "Buñuelos de viento with honey",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 6,
       "tiempo_minutos": 45,
@@ -79,12 +95,15 @@
       "ingredientes_tienda": [{ "id": "viv_010", "cantidad": "1 libra" }, { "id": "lac_001", "cantidad": "250 g rallado" }, { "id": "viv_006", "cantidad": "2 huevos" }, { "id": "viv_005", "cantidad": "para freír" }, { "id": "viv_004", "cantidad": "1 taza para la miel" }, { "id": "esp_012", "cantidad": "1 rama" }],
       "extras_tienda": [{ "id": "esp_016", "nota": "ajonjolí para espolvorear (opcional)" }],
       "extras_casa": ["sal", "1 cucharadita de polvo de hornear", "agua", "panela (opcional)"],
+      "extras_en": ["salt", "1 teaspoon baking powder", "water", "panela (optional)"],
       "pasos": ["Mezcla harina, queso rallado, huevos, polvo de hornear y sal.", "Forma bolitas pequeñas y compactas.", "Fríe a fuego medio hasta dorar e inflar.", "Prepara miel con azúcar, agua y canela 10–15 min.", "Baña los buñuelos y espolvorea ajonjolí."],
+      "pasos_en": ["Mix flour, grated cheese, eggs, baking powder and salt.", "Form small, compact balls.", "Fry over medium heat until golden and puffed.", "Make the honey with sugar, water and cinnamon for 10–15 min.", "Coat the buñuelos and sprinkle with sesame seeds."],
       "combina_con": ["rec_005"]
     },
     {
       "id": "rec_007",
       "nombre": "Fritada ecuatoriana",
+      "nombre_en": "Ecuadorian fritada",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 6,
       "tiempo_minutos": 75,
@@ -92,12 +111,15 @@
       "ingredientes_tienda": [{ "id": "car_010", "cantidad": "3 libras en trozos" }, { "id": "esp_001", "cantidad": "1 cucharada" }, { "id": "esp_004", "cantidad": "1 cucharada" }, { "id": "esp_006", "cantidad": "1 cucharada de pepas" }, { "id": "viv_005", "cantidad": "¼ taza" }],
       "extras_tienda": [{ "id": "car_008", "nota": "chuleta con hueso: mezcla tradicional" }, { "id": "esp_002", "nota": "comino grande para tandas grandes" }, { "id": "esp_005", "nota": "ajo comercial para eventos" }, { "id": "esp_007", "nota": "achiote líquido en vez de pepa" }],
       "extras_casa": ["sal", "agua", "jugo de naranja", "mote y tostado para servir", "cebolla encurtida"],
+      "extras_en": ["salt", "water", "orange juice", "mote and tostado (toasted corn) for serving", "pickled onion"],
       "pasos": ["Sazona el cerdo con comino, ajo, sal y achiote.", "Pon en la paila con agua y aceite; cocina tapado a fuego medio.", "Cuando el agua se evapore, deja freír en su propia grasa.", "Mueve hasta dorar parejo; sirve con mote y encurtido."],
+      "pasos_en": ["Season the pork with cumin, garlic, salt and achiote.", "Put it in the paila (wide pan) with water and oil; cook covered over medium heat.", "When the water evaporates, let it fry in its own fat.", "Stir until evenly golden; serve with mote (hominy) and pickled onion."],
       "combina_con": ["rec_012"]
     },
     {
       "id": "rec_008",
       "nombre": "Lentejas de Año Nuevo 🍀",
+      "nombre_en": "New Year's lentils 🍀",
       "fiestas": ["año_nuevo", "navidad"],
       "porciones": 6,
       "tiempo_minutos": 45,
@@ -105,12 +127,15 @@
       "ingredientes_tienda": [{ "id": "viv_008", "cantidad": "1 libra" }, { "id": "viv_005", "cantidad": "2 cucharadas" }, { "id": "esp_006", "cantidad": "1 cucharadita de pepas" }, { "id": "esp_001", "cantidad": "1 cucharadita" }, { "id": "esp_004", "cantidad": "1 cucharadita" }, { "id": "esp_009", "cantidad": "1 cubo" }],
       "extras_tienda": [{ "id": "esp_002", "nota": "comino grande si cocinas para toda la familia" }, { "id": "esp_005", "nota": "ajo comercial para eventos" }, { "id": "esp_014", "nota": "pizca de cúrcuma: color dorado (opcional)" }, { "id": "esp_015", "nota": "cúrcuma fresca rallada (opcional)" }],
       "extras_casa": ["cebolla", "tomate", "pimiento", "sal", "4 tazas de agua", "salchicha en rodajas (opcional)"],
+      "extras_en": ["onion", "tomato", "bell pepper", "salt", "4 cups of water", "sliced sausage (optional)"],
       "pasos": ["Enjuaga las lentejas (no necesitan remojo largo).", "Haz refrito con aceite, achiote, cebolla, tomate, comino y ajo.", "Agrega lentejas, agua y el cubo.", "Cocina 25–30 min hasta suavizar.", "Sirve con arroz: tradición de medianoche para la abundancia."],
+      "pasos_en": ["Rinse the lentils (they don't need a long soak).", "Make a refrito (sautéed base) with oil, achiote, onion, tomato, cumin and garlic.", "Add lentils, water and the broth cube.", "Cook for 25–30 min until tender.", "Serve with rice: a midnight tradition for abundance."],
       "combina_con": ["rec_001"]
     },
     {
       "id": "rec_009",
       "nombre": "Arroz con leche navideño",
+      "nombre_en": "Christmas rice pudding",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 6,
       "tiempo_minutos": 40,
@@ -118,12 +143,15 @@
       "ingredientes_tienda": [{ "id": "viv_001", "cantidad": "1 taza" }, { "id": "viv_007", "cantidad": "1 litro" }, { "id": "viv_004", "cantidad": "½ taza" }, { "id": "esp_012", "cantidad": "2 ramas" }, { "id": "esp_013", "cantidad": "3 clavos" }],
       "extras_tienda": [],
       "extras_casa": ["pizca de sal", "cáscara de limón (opcional)", "pasas (opcional)"],
+      "extras_en": ["pinch of salt", "lemon peel (optional)", "raisins (optional)"],
       "pasos": ["Cocina el arroz con 2 tazas de agua, canela y clavos hasta absorber.", "Agrega la leche y cocina a fuego bajo 20–25 min, moviendo.", "Añade el azúcar y cocina 5 min más.", "Sirve tibio o frío con canela rallada encima."],
+      "pasos_en": ["Cook the rice with 2 cups of water, cinnamon and cloves until absorbed.", "Add the milk and cook over low heat for 20–25 min, stirring.", "Add the sugar and cook 5 min more.", "Serve warm or cold with grated cinnamon on top."],
       "combina_con": ["rec_003"]
     },
     {
       "id": "rec_010",
       "nombre": "Estofado de res de fin de año",
+      "nombre_en": "Year-end beef stew",
       "fiestas": ["año_nuevo", "navidad"],
       "porciones": 6,
       "tiempo_minutos": 90,
@@ -131,12 +159,15 @@
       "ingredientes_tienda": [{ "id": "car_006", "cantidad": "2 libras en trozos" }, { "id": "viv_005", "cantidad": "2 cucharadas" }, { "id": "esp_001", "cantidad": "1 cucharadita" }, { "id": "esp_003", "cantidad": "½ cucharadita" }, { "id": "esp_004", "cantidad": "1 cucharadita" }, { "id": "esp_011", "cantidad": "2 hojas" }, { "id": "esp_010", "cantidad": "1 cucharadita" }],
       "extras_tienda": [{ "id": "esp_017", "nota": "hierbas mixtas en vez del orégano" }],
       "extras_casa": ["cebolla", "tomate", "papas", "zanahoria", "sal", "agua o vino tinto"],
+      "extras_en": ["onion", "tomato", "potatoes", "carrot", "salt", "water or red wine"],
       "pasos": ["Sazona y sella la carne en aceite bien caliente.", "Agrega cebolla y tomate picados; sofríe 3 min.", "Cubre con agua o vino; añade laurel, orégano y comino.", "Cocina tapado a fuego bajo 60 min.", "Agrega papas y zanahorias; cocina 20 min más."],
+      "pasos_en": ["Season and sear the beef in very hot oil.", "Add chopped onion and tomato; sauté 3 min.", "Cover with water or wine; add bay leaves, oregano and cumin.", "Cook covered over low heat for 60 min.", "Add potatoes and carrots; cook 20 min more."],
       "combina_con": ["rec_001"]
     },
     {
       "id": "rec_011",
       "nombre": "Pollo al horno navideño",
+      "nombre_en": "Christmas roast chicken",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 6,
       "tiempo_minutos": 80,
@@ -144,12 +175,15 @@
       "ingredientes_tienda": [{ "id": "car_001", "cantidad": "1 pollo entero (3–4 libras)" }, { "id": "esp_018", "cantidad": "3 cucharadas" }, { "id": "esp_008", "cantidad": "3 cucharadas" }, { "id": "esp_003", "cantidad": "1 cucharadita" }, { "id": "lac_008", "cantidad": "2 cucharadas blandas" }, { "id": "esp_010", "cantidad": "1 cucharadita" }],
       "extras_tienda": [{ "id": "car_003", "nota": "filetes: hornea solo 25–30 min" }, { "id": "esp_004", "nota": "ajo en polvo si no tienes el de aceite" }, { "id": "esp_017", "nota": "hierbas mixtas en vez del orégano" }],
       "extras_casa": ["sal", "jugo de limón o naranja"],
+      "extras_en": ["salt", "lemon or orange juice"],
       "pasos": ["Unta el pollo con ajo, aliño, pimienta, orégano y mantequilla (también bajo la piel).", "Sala y marina 1 hora.", "Horna a 200 °C por 60–70 min, bañando con sus jugos.", "Reposa 10 min antes de cortar."],
+      "pasos_en": ["Rub the chicken with garlic, seasoning blend, pepper, oregano and butter (also under the skin).", "Salt and marinate for 1 hour.", "Roast at 200 °C for 60–70 min, basting with its juices.", "Rest 10 min before slicing."],
       "combina_con": ["rec_001", "rec_009"]
     },
     {
       "id": "rec_012",
       "nombre": "Menestra de fréjol",
+      "nombre_en": "Menestra de fréjol (bean stew)",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 6,
       "tiempo_minutos": 60,
@@ -157,12 +191,15 @@
       "ingredientes_tienda": [{ "id": "viv_009", "cantidad": "1 libra" }, { "id": "viv_005", "cantidad": "2 cucharadas" }, { "id": "esp_006", "cantidad": "1 cucharadita de pepas" }, { "id": "esp_001", "cantidad": "1 cucharadita" }, { "id": "esp_004", "cantidad": "1 cucharadita" }, { "id": "esp_009", "cantidad": "1 cubo" }],
       "extras_tienda": [{ "id": "esp_007", "nota": "achiote líquido en vez de pepa" }],
       "extras_casa": ["cebolla", "tomate", "pimiento", "sal", "remojo la noche anterior"],
+      "extras_en": ["onion", "tomato", "bell pepper", "salt", "soaked overnight"],
       "pasos": ["Remoja el fréjol toda la noche; cocina en agua nueva 40–50 min.", "Haz refrito con aceite, achiote, cebolla, tomate, comino y ajo.", "Mezcla el refrito y el cubo con el fréjol; hierve 10 min hasta espesar.", "Sirve con arroz y carne frita o fritada."],
+      "pasos_en": ["Soak the beans overnight; cook in fresh water for 40–50 min.", "Make a refrito with oil, achiote, onion, tomato, cumin and garlic.", "Mix the refrito and broth cube with the beans; boil 10 min until thickened.", "Serve with rice and fried meat or fritada."],
       "combina_con": ["rec_001", "rec_007"]
     },
     {
       "id": "rec_013",
       "nombre": "Tabla navideña de quesos y dips",
+      "nombre_en": "Christmas cheese and dip board",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 8,
       "tiempo_minutos": 15,
@@ -170,12 +207,15 @@
       "ingredientes_tienda": [{ "id": "lac_001", "cantidad": "250 g en cubos" }, { "id": "lac_002", "cantidad": "200 g en tajadas" }, { "id": "lac_004", "cantidad": "1 tarrina" }, { "id": "esp_017", "cantidad": "1 cucharadita" }, { "id": "esp_018", "cantidad": "1 cucharadita" }],
       "extras_tienda": [{ "id": "lac_003", "nota": "bloque 500 g si son muchos invitados" }, { "id": "esp_004", "nota": "ajo en polvo para el dip" }, { "id": "esp_010", "nota": "orégano para espolvorear los quesos" }],
       "extras_casa": ["galletas o pan", "uvas o frutas secas", "miel (opcional)"],
+      "extras_en": ["crackers or bread", "grapes or dried fruit", "honey (optional)"],
       "pasos": ["Dip: mezcla queso crema con ajo y hierbas finas; refrigera 10 min.", "Corta el queso fresco y la mozzarella.", "Arma la tabla con el dip al centro.", "Espolvorea orégano sobre los quesos y acompaña con pan o galletas."],
+      "pasos_en": ["Dip: mix cream cheese with garlic and fine herbs; refrigerate 10 min.", "Cut the fresh cheese and mozzarella.", "Arrange the board with the dip in the center.", "Sprinkle oregano over the cheeses and serve with bread or crackers."],
       "combina_con": ["rec_005"]
     },
     {
       "id": "rec_014",
       "nombre": "Parfait de yogur con canela",
+      "nombre_en": "Yogurt parfait with cinnamon",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 4,
       "tiempo_minutos": 10,
@@ -183,12 +223,15 @@
       "ingredientes_tienda": [{ "id": "lac_006", "cantidad": "2 vasos" }, { "id": "lac_005", "cantidad": "½ taza" }, { "id": "viv_004", "cantidad": "2 cucharadas" }, { "id": "esp_012", "cantidad": "canela rallada al gusto" }],
       "extras_tienda": [],
       "extras_casa": ["fruta de temporada (fresas, banano)", "granola o galleta triturada"],
+      "extras_en": ["seasonal fruit (strawberries, banana)", "granola or crushed cookie"],
       "pasos": ["Endulza los yogures con azúcar y canela rallada.", "En vasos, alterna capas de yogur, fruta y granola.", "Repite las capas y termina con canela.", "Refrigera 10 min y sirve frío."],
+      "pasos_en": ["Sweeten the yogurts with sugar and grated cinnamon.", "In glasses, alternate layers of yogurt, fruit and granola.", "Repeat the layers and finish with cinnamon.", "Refrigerate 10 min and serve cold."],
       "combina_con": ["rec_004"]
     },
     {
       "id": "rec_015",
       "nombre": "Albóndigas navideñas en salsa",
+      "nombre_en": "Christmas meatballs in sauce",
       "fiestas": ["navidad", "año_nuevo"],
       "porciones": 6,
       "tiempo_minutos": 45,
@@ -196,12 +239,15 @@
       "ingredientes_tienda": [{ "id": "car_005", "cantidad": "1 libra" }, { "id": "viv_006", "cantidad": "1 huevo" }, { "id": "viv_010", "cantidad": "2 cucharadas" }, { "id": "esp_004", "cantidad": "1 cucharadita" }, { "id": "esp_001", "cantidad": "½ cucharadita" }, { "id": "viv_005", "cantidad": "2 cucharadas" }, { "id": "esp_009", "cantidad": "1 cubo" }, { "id": "esp_011", "cantidad": "1 hoja" }],
       "extras_tienda": [],
       "extras_casa": ["sal", "cebolla", "tomate", "2 tazas de agua", "cilantro picado"],
+      "extras_en": ["salt", "onion", "tomato", "2 cups of water", "chopped cilantro"],
       "pasos": ["Mezcla la carne con huevo, harina, ajo, comino y sal; forma bolitas.", "Dóralas en aceite por todos lados.", "Agrega cebolla y tomate licuados, agua, cubo y laurel.", "Cocina a fuego bajo 20 min hasta espesar la salsa.", "Sirve con arroz o como piqueo de fiesta."],
+      "pasos_en": ["Mix the meat with egg, flour, garlic, cumin and salt; form little balls.", "Brown them in oil on all sides.", "Add blended onion and tomato, water, broth cube and bay leaf.", "Cook over low heat for 20 min until the sauce thickens.", "Serve with rice or as a party snack."],
       "combina_con": ["rec_001"]
     },
     {
       "id": "rec_016",
       "nombre": "Lomo fino en salsa de pimienta y crema",
+      "nombre_en": "Pork tenderloin in pepper cream sauce",
       "fiestas": ["año_nuevo", "navidad"],
       "porciones": 4,
       "tiempo_minutos": 30,
@@ -209,7 +255,9 @@
       "ingredientes_tienda": [{ "id": "car_007", "cantidad": "1½ libras en medallones" }, { "id": "lac_008", "cantidad": "2 cucharadas" }, { "id": "esp_003", "cantidad": "1 cucharadita" }, { "id": "lac_007", "cantidad": "1 taza" }, { "id": "esp_004", "cantidad": "½ cucharadita" }],
       "extras_tienda": [],
       "extras_casa": ["sal", "coñac o brandy (opcional)"],
+      "extras_en": ["salt", "cognac or brandy (optional)"],
       "pasos": ["Salpimienta los medallones y séllalos en mantequilla 2–3 min por lado; retira.", "En la misma sartén sofríe el ajo; agrega crema y pimienta.", "Reduce 5 min y regresa los medallones 2 min más.", "Sirve de inmediato con arroz o papas."],
+      "pasos_en": ["Season the medallions with salt and pepper and sear them in butter for 2–3 min per side; set aside.", "In the same pan sauté the garlic; add cream and pepper.", "Reduce for 5 min and return the medallions for 2 min more.", "Serve immediately with rice or potatoes."],
       "combina_con": ["rec_001"]
     }
   ]
