@@ -49,7 +49,7 @@ streamlit run app.py
 
 Si `streamlit` no se reconoce, usa `python -m streamlit run app.py`.
 
-Salida esperada de las pruebas: `216 passed, 1 skipped` (la saltada
+Salida esperada de las pruebas: `225 passed, 1 skipped` (la saltada
 es la llamada real al modelo, apagada salvo aprobación expresa).
 Opcional, sin modelo real: `python scripts/prueba_humo.py` (humo
 con modelo falso) y `python scripts/evaluar_qa.py` (50 QA sin
@@ -187,9 +187,12 @@ Factory (`https://api.tokenfactory.nebius.com/v1`, variable
 `NEBIUS_BASE_URL`); la clave va en `NEBIUS_API_KEY` y el id del
 modelo en `NEBIUS_MODEL_ID` (sin valores en este repo). Modelo
 configurado y probado por el usuario el 2026-12-19:
-`Qwen/Qwen3-30B-A3B-Instruct-2507` (una llamada real de prueba:
-respuesta correcta en 843 ms, 16 tokens de entrada y 3 de salida;
-precio de catálogo no verificado en la fuente oficial). La única función que decide el proveedor es
+`Qwen/Qwen3-30B-A3B-Instruct-2507` (con Nebius activo, el modelo
+interpreta cada pedido —solo entre candidatos, sin precios— y las
+reglas quedan de respaldo; mediciones reales de prueba: pedido
+claro 1.352 ms / 342+64 tokens, pedido ambiguo 1.485 ms /
+235+98, frase al confirmar 807 ms / 118+26; precio de catálogo
+no verificado en la fuente oficial). La única función que decide el proveedor es
 `obtener_config` en `src/sazon/llm.py`; la llamada real vive en
 `llamar_modelo` (mismo archivo) y la usan dos funciones visibles
 para el cliente: interpretar segmentos dudosos del pedido y
@@ -229,7 +232,7 @@ python -m pytest -q
 streamlit run app.py
 ```
 
-Expected test output: `216 passed, 1 skipped`. Screenshots of the
+Expected test output: `225 passed, 1 skipped`. Screenshots of the
 screen are in `docs/capturas/`.
 
 On Windows/PowerShell the run command is still
@@ -266,8 +269,11 @@ Token Factory (`https://api.tokenfactory.nebius.com/v1`, variable
 `NEBIUS_BASE_URL`); the key lives in `NEBIUS_API_KEY` and the
 model id in `NEBIUS_MODEL_ID` (no values in this repo). Model
 configured and tested by the user on 2026-12-19:
-`Qwen/Qwen3-30B-A3B-Instruct-2507` (one real probe call: correct
-reply in 843 ms, 16 input / 3 output tokens; catalog price not
+`Qwen/Qwen3-30B-A3B-Instruct-2507` (with Nebius active, the
+model interprets every order —only among candidates, no prices—
+and the rules remain as fallback; real probe measurements:
+clear order 1,352 ms / 342+64 tokens, ambiguous order 1,485 ms /
+235+98, confirmation line 807 ms / 118+26; catalog price not
 verified against the official source). The only function that decides the provider is
 `obtener_config` in `src/sazon/llm.py`; the real call lives in
 `llamar_modelo` (same file) and backs two customer-visible
