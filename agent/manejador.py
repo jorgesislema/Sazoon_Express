@@ -17,11 +17,20 @@ import time
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from sazon.datos import ERR_PRODUCTO, Catalogo, normalizar
-from sazon.flujo import TITULOS, confirmar_compra
-from sazon.interprete import MENSAJE_BIENVENIDA, armar_carrito, atender_mensaje, redactar_plantilla
+from sazon.datos import ERR_PRODUCTO, Catalogo, mensaje_error_localizado, normalizar
+from sazon.flujo import TITULOS, confirmar_compra, texto_insignia_modelo
+from sazon.interprete import (
+    MENSAJE_BIENVENIDA,
+    armar_carrito,
+    atender_mensaje,
+    extraer_pregunta_uso,
+    formatear_aviso_similar,
+    formatear_correcciones,
+    redactar_respuesta_detallada,
+    responder_plantilla,
+)
 
-PLAZO_DEFAULT_SEGUNDOS = 15.0
+PLAZO_DEFAULT_SEGUNDOS = 12.0
 
 # Palabras típicas de un pedido en inglés, para elegir el idioma si
 # el llamador no lo indica. Con una sola coincidencia no basta.
@@ -50,7 +59,7 @@ class ResultadoAgente:
     """La respuesta lista para enviar por el protocolo de chat."""
 
     respuesta: str
-    modo: str = "plantilla"  # modelo | respaldo | plantilla
+    modo: str = "plantilla"  # reglas | modelo | respaldo | plantilla
     metricas: dict | None = None
     tiempo_ms: float = 0.0
     items: list[dict] = field(default_factory=list)
@@ -58,11 +67,19 @@ class ResultadoAgente:
     receta_id: str | None = None
     no_entendidos: list[str] = field(default_factory=list)
     errores: list[str] = field(default_factory=list)
+    avisos_similares: list[dict] = field(default_factory=list)
 
 
 def detectar_idioma(texto: str) -> str:
-    """Español salvo que el texto traiga al menos dos palabras de pedido en inglés."""
-    tokens = set(normalizar(texto or "").split())
+    """Español salvo que el texto traiga al menos dos palabras de pedido en inglés.
+
+    Un saludo corto en inglés («hello», «hi there») también cuenta como
+    inglés, para que la bienvenida salga traducida desde el primer mensaje.
+    """
+    normalizado = normalizar(texto or "")
+    if normalizado in {"hello", "hi", "hey", "hello please", "hi there"}:
+        return "en"
+    tokens = set(normalizado.split())
     return "en" if len(tokens & _PALABRAS_INGLES) >= 2 else "es"
 
 
@@ -94,8 +111,31 @@ def procesar_mensaje(
     if idioma_efectivo not in TITULOS:
         raise ValueError("El idioma debe ser 'es' o 'en'.")
 
+    def cerrar(respuesta: str, **extra) -> ResultadoAgente:
+        # Insignia del modelo al final de cada respuesta (P12 B4), con
+        # los valores reales de la llamada o «reglas (sin modelo)».
+        tiempo_ms = round((time.perf_counter() - inicio) * 1000, 3)
+        insignia = texto_insignia_modelo(
+            extra.get("metricas"),
+            modo=extra.get("modo", "plantilla"),
+            idioma=idioma_efectivo,
+        )
+        if respuesta:
+            respuesta = f"{respuesta}\n{insignia}"
+        return ResultadoAgente(respuesta=respuesta, tiempo_ms=tiempo_ms, **extra)
+
     if not limpio:
         return cerrar(MENSAJE_BIENVENIDA[idioma_efectivo], modo="plantilla")
+
+    # Mensaje mixto pedido + «¿para qué se usa X?» (igual que en pantalla):
+    # la orden va sin la pregunta y la respuesta la lleva anexada.
+    orden_sin_pregunta, producto_uso = extraer_pregunta_uso(limpio)
+    nota_uso = None
+    if producto_uso is not None and orden_sin_pregunta.strip():
+        nota_uso = responder_plantilla(
+            f"¿Para qué sirve {producto_uso}?", catalogo, idioma_efectivo
+        )
+        limpio = orden_sin_pregunta
 
     restante = plazo_segundos - (time.perf_counter() - inicio)
     atendido = atender_mensaje(
@@ -118,11 +158,15 @@ def procesar_mensaje(
 
     if not items_ok:
         if errores:
-            respuesta = "\n".join(errores)
+            respuesta = "\n".join(
+                mensaje_error_localizado(error, idioma_efectivo) for error in errores
+            )
         elif atendido["no_entendidos"]:
-            respuesta = ERR_PRODUCTO
+            respuesta = mensaje_error_localizado(ERR_PRODUCTO, idioma_efectivo)
         else:
             respuesta = MENSAJE_BIENVENIDA[idioma_efectivo]
+        if nota_uso:
+            respuesta += f"\n{nota_uso}"
         return cerrar(
             respuesta,
             modo=atendido["modo"],
@@ -133,21 +177,46 @@ def procesar_mensaje(
         )
 
     datos = confirmar_compra(catalogo, armado["carrito"], idioma_efectivo)
-    respuesta = redactar_plantilla(datos, idioma_efectivo)
+    # Con redacción por modelo configurada (Nebius con clave), la frase
+    # de apertura verificada encabeza la plantilla; si no, plantilla sola.
+    detalle_redaccion = redactar_respuesta_detallada(
+        datos,
+        idioma_efectivo,
+        plazo_segundos=max(plazo_segundos - (time.perf_counter() - inicio), 0.0),
+        llamador=kwargs_interpretar.get("llamador"),
+        catalogo=catalogo,
+    )
+    respuesta = detalle_redaccion["texto"]
+    metricas_redaccion = detalle_redaccion.get("metricas")
+    for aviso in atendido.get("avisos_similares", []):
+        respuesta += "\n" + formatear_aviso_similar(aviso, idioma_efectivo)
+    for linea_correccion in formatear_correcciones(
+        atendido.get("correcciones_ortograficas", []), idioma_efectivo
+    ):
+        respuesta += "\n" + linea_correccion
     if errores:
-        respuesta += "\n" + "\n".join(errores)
+        respuesta += "\n" + "\n".join(
+            mensaje_error_localizado(error, idioma_efectivo) for error in errores
+        )
     if atendido["no_entendidos"]:
         desconocidos = ", ".join(str(x) for x in atendido["no_entendidos"])
         respuesta += f"\n{_NO_ENTENDIDO[idioma_efectivo]}{desconocidos}."
+    if nota_uso:
+        respuesta += f"\n{nota_uso}"
 
     receta = datos.get("receta") or {}
     return cerrar(
         respuesta,
-        modo=atendido["modo"],
-        metricas=atendido["metricas"],
+        modo=(
+            "modelo"
+            if detalle_redaccion.get("modo") == "modelo"
+            else atendido["modo"]
+        ),
+        metricas=atendido["metricas"] or metricas_redaccion,
         items=list(items_ok),
         total=datos["total"],
         receta_id=receta.get("id"),
         no_entendidos=list(atendido["no_entendidos"]),
         errores=errores,
+        avisos_similares=list(atendido.get("avisos_similares", [])),
     )
