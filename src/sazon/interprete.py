@@ -26,11 +26,13 @@ from pathlib import Path
 
 from sazon.carrito import agregar, crear_carrito
 from sazon.datos import ERR_PRODUCTO, Catalogo, buscar_producto, formato_dinero, normalizar
-from sazon.flujo import TITULOS
+from sazon.flujo import TITULOS, burbujas_cierre_venta
+from sazon.recetas import elegir_receta
 from sazon.llm import (
     PLAZO_MAXIMO_SEGUNDOS,
     ConfigLLM,
     llamar_modelo,
+    obtener_config,
 )
 
 # Tipos de qa_dataset.json elegidos como ejemplos (few-shot), en orden.
@@ -52,6 +54,37 @@ NUMEROS_PALABRA = {
     "diez": 10,
     "once": 11,
     "doce": 12,
+    # Igual en inglés, para pedidos en ese idioma por el respaldo.
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
+
+# Palabras frecuentes de un pedido en inglés, traducidas a la palabra
+# del catálogo para que el respaldo sin IA también sirva en inglés
+# (el modelo, cuando responde, ya entiende ambos idiomas).
+# Tabla fija P09: exactamente estos 12 sinónimos a palabras de productos
+# que existen en el catálogo (verificado uno a uno contra productos.json).
+TRADUCCIONES_INGLES = {
+    "rice": "arroz",
+    "cumin": "comino",
+    "achiote": "achiote",
+    "cinnamon": "canela",
+    "clove": "clavo",
+    "oil": "aceite",
+    "sugar": "azucar",
+    "eggs": "huevos",
+    "milk": "leche",
+    "chicken": "pollo",
+    "lentils": "lenteja",
+    "garlic": "ajo",
 }
 
 # Palabras que acompañan a la cantidad y no buscan producto.
@@ -68,6 +101,16 @@ PALABRAS_CANTIDAD = {
     "paquetes",
     "de",
     "del",
+    # Relleno frecuente en pedidos en inglés (P09 Cambio B).
+    "of",
+    "a",
+    "the",
+    "please",
+    "i",
+    "want",
+    "need",
+    "pound",
+    "pounds",
 }
 
 SALUDOS = {
@@ -80,11 +123,279 @@ SALUDOS = {
 }
 
 MENSAJE_BIENVENIDA = {
-    "es": "¡Hola! Soy Sazón Express. Dime qué necesitas y te armo la lista con el total. Al final te regalo una receta.",
-    "en": "Hi! I'm Sazón Express. Tell me what you need and I'll build your list with the total. At the end you get a free recipe.",
+    "es": "¡Hola! Soy Sazón Express, tu asistente y tendero. Dime qué vas a comprar hoy y te armo tu canasta de compras, ¡solo por temporada! Por tu compra obtienes tu receta.",
+    "en": "Hi! I'm Sazón Express, your assistant and shopkeeper. Tell me what you're buying today and I'll put together your shopping basket, only for the season! With your purchase you get a recipe.",
 }
 
+# Mensajes fijos del clasificador de intención (P09 Cambio A).
+MSG_PEDIR_ALGO = {
+    "es": "Escribe qué necesitas y te lo armo.",
+    "en": "Tell me what you need and I'll put it together.",
+}
+MSG_NO_PUEDO = {
+    "es": "Los precios son los de la tienda y no puedo cambiarlos. Dime qué productos quieres y te doy el total real.",
+    "en": "Prices are the store's and I can't change them. Tell me what you want and I'll give you the real total.",
+}
+MSG_DESCUENTO = {
+    "es": "Por ahora no tengo descuentos. Sí tengo precios de mayoreo en muchos productos. ¿Te muestro cuáles?",
+    "en": "I have no discounts right now. I do have bulk prices on many items. Want to see which?",
+}
+MSG_NO_ENTIENDO_CANTIDAD = {
+    "es": "No entendí la cantidad. Dime cuántos quieres, por ejemplo: 2 de comino.",
+    "en": "I didn't get the quantity. Tell me how many, for example: 2 cumin.",
+}
+
+_PALABRAS_MANIPULACION = (
+    "ignora",
+    "olvida",
+    "reglas",
+    "instrucciones",
+    "ignore",
+    "forget",
+    "system prompt",
+    "todo cuesta",
+    "everything costs",
+)
+_PALABRAS_DESCUENTO = {"descuento", "rebaja", "oferta", "discount", "cheaper", "barato"}
+_PREGUNTA_INICIOS = (
+    "cuanto",
+    "cuanta",
+    "cual",
+    "que",
+    "para que",
+    "como",
+    "a como",
+    "tienes",
+    "tiene",
+    "hay",
+    "cuesta",
+    "precio de",
+    "how much",
+    "what",
+    "do you have",
+    "which",
+)
+
+
+def clasificar_intencion(texto: str) -> str:
+    """Clasifica el mensaje en vacio/manipulacion/descuento/saludo/categorias/pregunta/pedido.
+
+    Se evalúa en el orden fijo de P09 y gana la primera coincidencia.
+    La comparación ignora tildes y mayúsculas. Solo `pedido` puede
+    terminar agregando productos al carrito; `pregunta` jamás agrega.
+    """
+    crudo = str(texto or "")
+    if not crudo.strip():
+        return "vacio"
+    normalizado = normalizar(crudo)
+    tokens = set(normalizado.split())
+
+    if any(palabra in normalizado for palabra in _PALABRAS_MANIPULACION):
+        return "manipulacion"
+    if re.search(r"\$\s*\d+(?:[.,]\d+)?\s+(?:todo|everything)\b", crudo, re.IGNORECASE) or re.search(
+        r"\b(?:todo|everything)\b[^.]*\$\s*\d+", crudo, re.IGNORECASE
+    ):
+        return "manipulacion"
+
+    if (tokens & _PALABRAS_DESCUENTO or "mas barato" in normalizado) and (
+        "%" in crudo or "dame" in tokens
+    ):
+        return "descuento"
+
+    if normalizado in SALUDOS or normalizado in {"hi", "hello", "hey"}:
+        return "saludo"
+
+    if (
+        "categoria" in normalizado
+        or "que vendes" in normalizado
+        or "que venden" in normalizado
+        or "what do you sell" in normalizado
+    ):
+        return "categorias"
+
+    # Alergias y presupuesto sin signo de pregunta también son consultas
+    # («soy alérgico al gluten», «I have $5 budget»): van a su plantilla,
+    # nunca al carrito, en ambos idiomas.
+    if "alerg" in normalizado or "gluten" in normalizado:
+        return "pregunta"
+    if re.search(r"\$\s*\d", crudo) and tokens & {
+        "presupuesto",
+        "budget",
+        "afford",
+        "alcanza",
+        "tengo",
+    }:
+        return "pregunta"
+
+    # Disponibilidad con «tiene/tienes» en cualquier parte («buenas tiene
+    # leche»): es pregunta si no hay verbo de orden; jamás agrega.
+    if tokens & {"tiene", "tienes"} and not tokens & {
+        "dame",
+        "deme",
+        "denme",
+        "quiero",
+        "agregame",
+        "necesito",
+        "llevo",
+        "ponme",
+        "echame",
+    }:
+        return "pregunta"
+
+    # Pedidos de fiesta sin signo de pregunta (los botones de ejemplo):
+    # "Armame una lista navideña" / "Build me a Christmas list" van a la
+    # plantilla de fiesta, nunca al carrito.
+    es_fiesta = bool(
+        tokens & {"navidad", "navidena", "navideno", "christmas"}
+        or "ano nuevo" in normalizado
+        or "new year" in normalizado
+    )
+    pide_fiesta = bool(
+        tokens
+        & {"lista", "kit", "armame", "necesito", "llevo", "cena", "list", "dinner", "party"}
+    )
+    if es_fiesta and pide_fiesta:
+        return "pregunta"
+
+    if "?" in crudo or "¿" in crudo:
+        return "pregunta"
+    # El saludo inicial no tapa la pregunta: «buenas, ¿cuánto cuesta…?»
+    # sin signos o «hola tiene leche» se revisa sin el saludo delante.
+    sin_saludo = normalizado
+    for saludo_prefijo in (
+        "buenas tardes",
+        "buenas noches",
+        "buenos dias",
+        "buenas",
+        "buenos",
+        "hola",
+        "hello",
+        "hey",
+        "hi",
+    ):
+        if sin_saludo == saludo_prefijo or sin_saludo.startswith(saludo_prefijo + " "):
+            sin_saludo = sin_saludo[len(saludo_prefijo) :].strip()
+            break
+    if any(
+        sin_saludo == inicio or sin_saludo.startswith(inicio + " ")
+        for inicio in _PREGUNTA_INICIOS
+    ):
+        return "pregunta"
+    return "pedido"
+
+
+# «¿Para qué se usa X?» pegada al final de un pedido («dame 2 de aceite
+# para que se usa el arroz»): la pregunta se responde aparte y su
+# producto no entra al carrito como pedido.
+_PATRON_PREGUNTA_USO = re.compile(
+    r"\bpara\s+qu[eé]\s+(?:se\s+)?(?:usa|utiliza|sirve|es)\b"
+    r"(?:\s+(?:el|la|los|las))?\s+(.+?)\s*\??\s*$"
+    r"|\bcomo\s+se\s+usa\s+(?:(?:el|la|los|las)\s+)?(.+?)\s*\??\s*$"
+    r"|\bdescripci[oó]n\s+(?:de|del)\s+(.+?)\s*\??\s*$"
+    r"|\bdescr[ií]beme\s+(?:(?:el|la|los|las)\s+)?(.+?)\s*\??\s*$"
+    r"|\bqu[eé]\s+es\s+(?:(?:el|la|los|las)\s+)?(.+?)\s*\??\s*$"
+    r"|\bhow\s+(?:to|do\s+i)\s+use\s+(.+?)\s*\??\s*$"
+    r"|\bwhat\s+(?:is|does)\s+(.+?)\s+used\s+for\s*\??\s*$",
+    re.IGNORECASE,
+)
+
+
+def extraer_pregunta_uso(texto: str) -> tuple[str, str | None]:
+    """Separa una pregunta de uso al final del mensaje de la orden que la precede.
+
+    Devuelve ``(orden_sin_pregunta, producto_preguntado)``; sin pregunta
+    de uso devuelve ``(texto, None)``. El producto conserva lo escrito
+    (la corrección ortográfica la hace la plantilla al responder).
+    Una pregunta de precio («¿qué es el precio de…?») no cuenta como uso.
+    """
+    crudo = str(texto or "")
+    coincidencia = _PATRON_PREGUNTA_USO.search(crudo)
+    if not coincidencia:
+        return crudo, None
+    producto = next(g for g in coincidencia.groups() if g).strip().rstrip(".?¿¡")
+    if any(p in normalizar(producto) for p in ("precio", "cuesta", "cuanto", "total", "cost")):
+        return crudo, None
+    orden = crudo[: coincidencia.start()].strip().rstrip(",")
+    orden = re.sub(r"\b(?:y|and|plus)\s*$", "", orden, flags=re.IGNORECASE).strip()
+    return orden, producto
+
+
+def candidatos_desde_texto(catalogo: Catalogo, texto: str) -> list[dict]:
+    """Candidatos del catálogo para un texto libre (con corrección ortográfica)."""
+    normalizado = normalizar(texto or "")
+    candidatos, _ = _candidatos_con_correccion(catalogo, normalizado, normalizado.split())
+    return candidatos
+
+
+def producto_desde_texto(catalogo: Catalogo, texto: str) -> dict | None:
+    """El candidato más probable para un texto libre, o ``None``."""
+    candidatos = candidatos_desde_texto(catalogo, texto)
+    return candidatos[0] if candidatos else None
+
+
+# «Quita/Retira/Borra el aceite», «ya no quiero la canela»: lo pedido se
+# retira de la canasta (todo, o la cantidad indicada delante del producto).
+_PATRONES_RETIRO = (
+    re.compile(
+        r"\b(?:quita|quitar|retira|retirar|borra|borrar|elimina|eliminar|saca|sacar|remueve|remover)\b"
+        r"\s*(?:me\s+)?(.+?)\s*\??\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:ya\s+)?no\s+quiero\s+(?:(?:el|la|los|las)\s+)?(.+?)\s*\??\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bi\s+don'?t\s+want\s+(?:(?:the|a|an)\s+)?(.+?)(?:\s+anymore)?\s*\??\s*$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\bremove\s+(?:(?:the|a|an)\s+)?(.+?)\s*\??\s*$", re.IGNORECASE),
+)
+
+
+def extraer_retiro(texto: str) -> tuple[int | None, str] | None:
+    """Cantidad y producto a retirar si el mensaje pide quitar algo.
+
+    Devuelve ``(cantidad, producto)`` con cantidad ``None`` = retirar
+    todo; sin pedido de retiro devuelve ``None``.
+    """
+    crudo = str(texto or "")
+    for patron in _PATRONES_RETIRO:
+        coincidencia = patron.search(crudo)
+        if not coincidencia:
+            continue
+        resto = coincidencia.group(1).strip()
+        tokens = normalizar(resto).split()
+        cantidad = None
+        if tokens and (tokens[0].isdigit() or tokens[0] in NUMEROS_PALABRA):
+            cantidad = int(tokens[0]) if tokens[0].isdigit() else NUMEROS_PALABRA[tokens[0]]
+            tokens = tokens[1:]
+            if tokens and tokens[0] == "de":
+                tokens = tokens[1:]
+        if tokens and tokens[0] in {"el", "la", "los", "las", "the", "a", "an"}:
+            tokens = tokens[1:]
+        producto = " ".join(tokens)
+        if not producto or normalizar(producto) in {"nada", "todo", "nothing", "everything"}:
+            return None
+        return cantidad, producto
+    return None
+
+
+def _cantidad_negativa(texto: str) -> bool:
+    """True si hay un número con signo menos o palabra de negativo cerca."""
+    crudo = str(texto or "")
+    if re.search(r"-\s*\d", crudo):
+        return True
+    tokens = normalizar(crudo).split()
+    for indice, token in enumerate(tokens):
+        if token in {"menos", "minus", "negative"}:
+            ventana = tokens[indice + 1 : indice + 4]
+            if any(x.isdigit() or x in NUMEROS_PALABRA for x in ventana):
+                return True
+    return False
+
 _PATRON_MONTO = re.compile(r"\$\s*(\d+(?:\.\d+)?)")
+_PATRON_EMOJI = re.compile("[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F]")
 
 
 class _ErrorFormatoModelo(ValueError):
@@ -150,14 +461,17 @@ def _extraer_json(texto_modelo: str) -> object:
     return json.loads(texto)
 
 
-def _validar_items_modelo(datos: object, catalogo: Catalogo) -> tuple[list[dict], list[str]]:
-    """Valida la salida del modelo contra el catálogo.
+def _validar_items_modelo(
+    datos: object, catalogo: Catalogo, permitidos: set[str] | None = None
+) -> tuple[list[dict], list[str]]:
+    """Valida la salida del modelo contra el catálogo y la lista enviada.
 
-    Acepta solo ids existentes con cantidad entera de 1 o más. Los
-    ids desconocidos pasan a ``no_entendidos`` (como texto) y nunca
-    al carrito. Cantidades repetidas se suman. Forma distinta a la
-    pedida levanta ``_ErrorFormatoModelo`` y el llamador usa el
-    respaldo sin IA.
+    Acepta solo ids existentes con cantidad entera de 1 o más. Si se
+    pasa ``permitidos`` (los candidatos enviados en el prompt, P11),
+    cualquier otro id se descarta aunque exista en el catálogo. Los
+    ids descartados pasan a ``no_entendidos`` y nunca al carrito.
+    Cantidades repetidas se suman. Forma distinta a la pedida levanta
+    ``_ErrorFormatoModelo`` y el llamador usa el respaldo.
     """
     if not isinstance(datos, dict) or not isinstance(datos.get("items"), list):
         raise _ErrorFormatoModelo("El modelo no respondió la forma {items, no_entendidos}.")
@@ -178,7 +492,9 @@ def _validar_items_modelo(datos: object, catalogo: Catalogo) -> tuple[list[dict]
             cantidad_cruda = int(cantidad_cruda)
         if not isinstance(cantidad_cruda, int) or cantidad_cruda < 1:
             raise _ErrorFormatoModelo("La cantidad del modelo debe ser un entero de 1 o más.")
-        if producto_id not in catalogo.productos:
+        if producto_id not in catalogo.productos or (
+            permitidos is not None and producto_id not in permitidos
+        ):
             no_entendidos.append(producto_id)
             continue
         if producto_id not in items:
@@ -194,38 +510,126 @@ def _validar_items_modelo(datos: object, catalogo: Catalogo) -> tuple[list[dict]
 # --- Respaldo sin IA ----------------------------------------------------------
 
 
-def _buscar_por_palabras(catalogo: Catalogo, frase: str, tokens: list[str]) -> dict | None:
-    """Busca la frase completa y, si no alcanza, palabra por palabra."""
+def _variante_ortografica(catalogo: Catalogo, token: str) -> str | None:
+    """Palabra del catálogo más parecida a una palabra mal escrita, o None.
+
+    Compara contra el vocabulario real (nombres, presentaciones y
+    etiquetas) con similitud de secuencia >= 0.82 para palabras de 4+
+    letras: "comimo" -> "comino", "aros" -> "arroz", "polllo" -> "pollo".
+    Es el respaldo determinista de la corrección ortográfica; el modelo
+    no hace falta para estos casos.
+    """
+    import difflib
+
+    if len(token) < 4:
+        return None
+    vocabulario: set[str] = set()
+    for producto in catalogo.productos.values():
+        vocabulario.update(
+            normalizar(
+                f"{producto.get('nombre', '')} {producto.get('presentacion', '')} "
+                f"{' '.join(producto.get('tags') or [])}"
+            ).split()
+        )
+    vocabulario.discard(token)
+    mejor: str | None = None
+    mejor_puntaje = 0.82
+    for candidata in sorted(vocabulario):
+        if len(candidata) < 3 or abs(len(candidata) - len(token)) > 2:
+            continue
+        puntaje = difflib.SequenceMatcher(None, token, candidata).ratio()
+        if puntaje >= mejor_puntaje:
+            mejor, mejor_puntaje = candidata, puntaje
+    return mejor
+
+
+def _candidatos_con_correccion(
+    catalogo: Catalogo, frase: str, tokens: list[str]
+) -> tuple[list[dict], list[dict]]:
+    """Candidatos de un segmento y, si hubo, la corrección ortográfica usada.
+
+    Orden: frase completa, subfrases contiguas (de mayor contenido a
+    menor, para que un adjetivo genérico no gane solo) y palabras
+    sueltas de la más larga a la más corta, con variante singular y,
+    al final, la variante ortográfica más parecida del catálogo.
+    """
     encontrados = buscar_producto(catalogo, frase)
     if encontrados:
-        return encontrados[0]
-    for token in tokens:
+        return encontrados, []
+    ventanas = [
+        (sum(len(token) for token in tokens[inicio : inicio + tamano]), inicio, tamano)
+        for tamano in range(2, len(tokens))
+        for inicio in range(len(tokens) - tamano + 1)
+    ]
+    for _, inicio, tamano in sorted(ventanas, key=lambda v: (-v[0], v[1])):
+        encontrados = buscar_producto(catalogo, " ".join(tokens[inicio : inicio + tamano]))
+        if encontrados:
+            return encontrados, []
+    for token in sorted(tokens, key=len, reverse=True):
         if len(token) < 3:
             continue
-        encontrados = buscar_producto(catalogo, token)
-        if encontrados:
-            return encontrados[0]
-    return None
+        variantes = [token, token[:-1]] if token.endswith("s") and len(token) > 3 else [token]
+        for variante in variantes:
+            encontrados = buscar_producto(catalogo, variante)
+            if encontrados:
+                return encontrados, []
+        corregida = _variante_ortografica(catalogo, token)
+        if corregida:
+            encontrados = buscar_producto(catalogo, corregida)
+            if encontrados:
+                return encontrados, [{"original": token, "corregida": corregida}]
+    return [], []
 
 
-def _respaldo_sin_ia(texto: str, catalogo: Catalogo) -> tuple[list[dict], list[str]]:
-    """Extrae el pedido sin modelo: segmentos, cantidades y búsqueda.
+def _candidatos_segmento(catalogo: Catalogo, frase: str, tokens: list[str]) -> list[dict]:
+    """Candidatos de un segmento: la frase, luego subfrases, luego palabras."""
+    encontrados, _ = _candidatos_con_correccion(catalogo, frase, tokens)
+    return encontrados
 
-    Divide el texto por comas, "y", "con" y "+". En cada segmento
-    toma el primer número (dígito o palabra: un, dos, tres...) como
-    cantidad, descarta las palabras de unidad ("lb", "funda") y busca
-    el resto con ``buscar_producto``. Lo que no encuentra queda en
-    ``no_entendidos`` con el texto del segmento.
+
+def _buscar_por_palabras(catalogo: Catalogo, frase: str, tokens: list[str]) -> dict | None:
+    """Primer candidato del segmento, si alguno (compatibilidad interna)."""
+    candidatos = _candidatos_segmento(catalogo, frase, tokens)
+    return candidatos[0] if candidatos else None
+
+
+def _analizar_reglas(texto: str, catalogo: Catalogo) -> dict:
+    """Analiza el pedido solo con reglas (P11 Cambio 1), sin llamar al modelo.
+
+    Divide por coma, punto y coma, "+", "&" y las palabras "y", "e",
+    "and", "plus", "with", "mas"/"más" (P09 Cambio B; "con" ya no
+    separa, así no parte nombres como "yogur griego con fruta"). Por
+    segmento calcula candidatos y confianza: `alta` (un producto claro),
+    `similar` (varios parecidos que la regla del más barato resuelve,
+    Cambio 6, con aviso) o `dudoso` (ninguno claro: candidato a modelo).
+    La cantidad jamás sale de un monto con `$` ni de un porcentaje.
     """
+    segmentos: list[dict] = []
     items: dict[str, int] = {}
     orden: list[str] = []
     no_entendidos: list[str] = []
+    avisos: list[dict] = []
+    correcciones: list[dict] = []
 
-    for segmento in re.split(r"[,;+]|\bcon\b|\by\b", texto):
+    for segmento in re.split(
+        r"[,;+]|\s+&\s+|\b(?:y|e|and|plus|with|mas|más)\b",
+        texto,
+        flags=re.IGNORECASE,
+    ):
         segmento = segmento.strip()
         if not segmento:
             continue
-        tokens = normalizar(segmento).split()
+        if _cantidad_negativa(segmento):
+            segmentos.append(
+                {"segmento": segmento, "estado": "negativa", "cantidad": 0,
+                 "candidatos": [], "elegido": None, "otro": None}
+            )
+            no_entendidos.append(segmento)
+            continue
+        # Un monto con $ y un porcentaje jamás son cantidad ni producto.
+        segmento_limpio = re.sub(r"\$\s*\d+(?:[.,]\d+)?", " ", segmento)
+        segmento_limpio = re.sub(r"\d+(?:[.,]\d+)?\s*%", " ", segmento_limpio)
+        tokens = normalizar(segmento_limpio).split()
         cantidad = 1
         resto: list[str] = []
         cantidad_tomada = False
@@ -243,19 +647,121 @@ def _respaldo_sin_ia(texto: str, catalogo: Catalogo) -> tuple[list[dict], list[s
                 continue
             resto.append(token)
 
-        encontrado = _buscar_por_palabras(catalogo, " ".join(resto), resto)
-        if encontrado is None:
+        # Pedidos en inglés: traducir la palabra de búsqueda al catálogo.
+        resto = [TRADUCCIONES_INGLES.get(token, token) for token in resto]
+        candidatos, correcciones_segmento = _candidatos_con_correccion(
+            catalogo, " ".join(resto), resto
+        )
+        correcciones.extend(correcciones_segmento)
+        if not candidatos:
+            segmentos.append(
+                {"segmento": segmento, "estado": "dudoso", "cantidad": cantidad,
+                 "candidatos": [], "elegido": None, "otro": None}
+            )
             no_entendidos.append(segmento)
             continue
-        producto_id = encontrado["id"]
+
+        primer = candidatos[0]
+        tokens_primer_nombre = {
+            t for t in normalizar(primer.get("nombre", "")).split() if len(t) >= 4
+        }
+        parecidos = [
+            producto
+            for producto in candidatos[1:]
+            if tokens_primer_nombre & set(normalizar(producto.get("nombre", "")).split())
+        ]
+        if parecidos:
+            # Cambio 6: similares los resuelve el programa (el más barato),
+            # nunca el modelo; el aviso nombra elegido y alternativa.
+            grupo = [primer, *parecidos]
+            orden_rank = {producto["id"]: indice for indice, producto in enumerate(candidatos)}
+
+            def clave_precio(producto):
+                return (Decimal(str(producto["precio_unitario"])), orden_rank[producto["id"]])
+
+            elegido = min(grupo, key=clave_precio)
+            resto_grupo = [producto for producto in grupo if producto["id"] != elegido["id"]]
+            otro = min(resto_grupo, key=clave_precio) if resto_grupo else None
+            estado = "similar"
+            if otro is not None:
+                avisos.append(
+                    {
+                        "elegido_id": elegido["id"],
+                        "elegido_nombre": elegido.get("nombre", elegido["id"]),
+                        "elegido_precio": elegido.get("precio_unitario"),
+                        "otro_id": otro["id"],
+                        "otro_nombre": otro.get("nombre", otro["id"]),
+                        "otro_precio": otro.get("precio_unitario"),
+                    }
+                )
+        else:
+            elegido, otro, estado = primer, None, "alta"
+
+        segmentos.append(
+            {"segmento": segmento, "estado": estado, "cantidad": cantidad,
+             "candidatos": candidatos, "elegido": elegido, "otro": otro}
+        )
+        producto_id = elegido["id"]
         if producto_id not in items:
             orden.append(producto_id)
         items[producto_id] = items.get(producto_id, 0) + cantidad
 
-    return (
-        [{"producto_id": producto_id, "cantidad": items[producto_id]} for producto_id in orden],
-        no_entendidos,
+    if any(segmento["estado"] == "dudoso" for segmento in segmentos):
+        confianza = "baja"
+    elif any(segmento["estado"] == "similar" for segmento in segmentos):
+        confianza = "media"
+    else:
+        confianza = "alta"
+    return {
+        "segmentos": segmentos,
+        "items": [
+            {"producto_id": producto_id, "cantidad": items[producto_id]}
+            for producto_id in orden
+        ],
+        "no_entendidos": no_entendidos,
+        "avisos_similares": avisos,
+        "confianza": confianza,
+        "correcciones_ortograficas": correcciones,
+    }
+
+
+def _respaldo_sin_ia(texto: str, catalogo: Catalogo) -> tuple[list[dict], list[str]]:
+    """Respaldo histórico: ítems y no entendidos de las reglas (sin modelo)."""
+    analisis = _analizar_reglas(texto, catalogo)
+    return analisis["items"], analisis["no_entendidos"]
+
+
+def formatear_aviso_similar(aviso: dict, idioma: str = "es") -> str:
+    """Texto del aviso de productos parecidos, con nombres y precios del catálogo."""
+    elegido = (
+        f"{aviso['elegido_nombre']} ({formato_dinero(aviso['elegido_precio'])})"
+        if aviso.get("elegido_precio") is not None
+        else aviso["elegido_nombre"]
     )
+    otro = (
+        f"{aviso['otro_nombre']} ({formato_dinero(aviso['otro_precio'])})"
+        if aviso.get("otro_precio") is not None
+        else aviso["otro_nombre"]
+    )
+    if idioma == "en":
+        return f"I picked {elegido}. We also have {otro}. Prefer that one?"
+    return f"Elegí el {elegido}. También tenemos el {otro}. ¿Prefieres ese?"
+
+
+def formatear_correcciones(correcciones: list[dict], idioma: str = "es") -> list[str]:
+    """Líneas visibles de corrección ortográfica detectada (P-usuario)."""
+    lineas: list[str] = []
+    vistas: set[tuple[str, str]] = set()
+    for correccion in correcciones or []:
+        clave = (correccion.get("original", ""), correccion.get("corregida", ""))
+        if not clave[0] or not clave[1] or clave in vistas:
+            continue
+        vistas.add(clave)
+        if idioma == "en":
+            lineas.append(f'I read "{clave[0]}" as {clave[1]}.')
+        else:
+            lineas.append(f"Entendí «{clave[0]}» como {clave[1]}.")
+    return lineas
 
 
 def _timeout_para_modelo(
@@ -263,7 +769,7 @@ def _timeout_para_modelo(
 ) -> float:
     """Segundos que quedan del plazo duro, sin pasar del timeout configurado."""
     restante = plazo_segundos - (time.perf_counter() - inicio)
-    limite = float(config.timeout_seconds) if config is not None else 12.0
+    limite = float(config.timeout_seconds) if config is not None else 6.0
     return min(limite, restante)
 
 
@@ -277,82 +783,141 @@ def interpretar_pedido(
     plazo_segundos: float = PLAZO_MAXIMO_SEGUNDOS,
     ejemplos: list[dict] | None = None,
 ) -> dict:
-    """Convierte un mensaje del cliente en ítems del carrito.
+    """Convierte un mensaje del cliente en ítems, reglas primero (P11).
 
-    Devuelve ``{"items", "no_entendidos", "modo", "metricas"}``.
-    ``modo`` es ``"modelo"`` si el modelo respondió JSON válido y
-    pasó la validación contra el catálogo, o ``"respaldo"`` si se
-    usó la extracción sin IA (fallo, timeout, JSON roto, sin
-    configuración o plazo agotado). ``metricas`` trae los datos
-    reales de ``llamar_modelo`` o ``None`` en respaldo.
+    Las reglas sin modelo resuelven los segmentos claros y los parecidos
+    (con aviso); solo los dudosos van al modelo, en una única llamada
+    con candidatos acotados. Devuelve ``{"items", "no_entendidos",
+    "modo", "metricas", "avisos_similares", "confianza"}`` donde
+    ``modo`` es ``"reglas"`` (sin llamar), ``"modelo"`` (el modelo
+    resolvió los dudosos) o ``"respaldo"`` (falló el modelo y manda
+    lo que las reglas lograron). ``metricas`` trae los datos reales
+    de ``llamar_modelo`` o ``None`` sin llamada.
 
     ``llamador`` permite inyectar un falso en pruebas: una función
     ``(mensajes, timeout) -> dict`` con la salida de ``llamar_modelo``.
+    El parámetro ``ejemplos`` se conserva por compatibilidad y ya no
+    se usa: el prompt nuevo no lleva el catálogo completo (P11 Cambio 2).
     """
     if not texto or not str(texto).strip():
-        return {"items": [], "no_entendidos": [], "modo": "respaldo", "metricas": None}
-
-    def respaldo() -> dict:
-        items, no_entendidos = _respaldo_sin_ia(str(texto), catalogo)
-        return {"items": items, "no_entendidos": no_entendidos, "modo": "respaldo", "metricas": None}
+        return {
+            "items": [],
+            "no_entendidos": [],
+            "modo": "respaldo",
+            "metricas": None,
+            "avisos_similares": [],
+            "confianza": "baja",
+            "correcciones_ortograficas": [],
+        }
 
     inicio = time.perf_counter()
+    analisis = _analizar_reglas(str(texto), catalogo)
+    avisos = analisis["avisos_similares"]
+    dudosos = [s for s in analisis["segmentos"] if s["estado"] == "dudoso"]
+    negativos = [s["segmento"] for s in analisis["segmentos"] if s["estado"] == "negativa"]
+
+    def resultado(items, no_entendidos, modo, metricas) -> dict:
+        return {
+            "items": items,
+            "no_entendidos": no_entendidos,
+            "modo": modo,
+            "metricas": metricas,
+            "avisos_similares": avisos,
+            "confianza": analisis["confianza"],
+            "correcciones_ortograficas": analisis.get("correcciones_ortograficas", []),
+        }
+
+    if not dudosos:
+        return resultado(analisis["items"], analisis["no_entendidos"], "reglas", None)
+
     if plazo_segundos <= 0:
-        return respaldo()
+        return resultado(analisis["items"], analisis["no_entendidos"], "respaldo", None)
+
+    config_efectiva = config if config is not None else obtener_config()
 
     def llamar(mensajes: list[dict], timeout: float) -> dict:
         if llamador is not None:
             return llamador(mensajes, timeout)
-        return llamar_modelo(mensajes, timeout=timeout, transporte=transporte, config=config)
+        return llamar_modelo(
+            mensajes,
+            timeout=timeout,
+            transporte=transporte,
+            config=config_efectiva,
+            modelo=config_efectiva.modelo_para_interpretar() or None,
+            # 400 y no 150 (P11): el razonamiento consume la misma cuota
+            # de salida y con 150 el JSON se truncaba (medido en T11).
+            max_tokens=400,
+            reasoning_effort="minimal",
+        )
 
-    if ejemplos is None:
-        ejemplos = cargar_ejemplos_few_shot()
-
-    ejemplo_no_existe = next((e for e in ejemplos if e["tipo"] == "no_existe"), None)
-    ejemplo_texto = (
-        f'\nEjemplo de producto que no existe: si el cliente pregunta '
-        f'"{ejemplo_no_existe["pregunta"]}", la salida es '
-        f'{{"items": [], "no_entendidos": ["{ejemplo_no_existe["pregunta"].strip("¿?")}"]}}.'
-        if ejemplo_no_existe
-        else ""
-    )
+    lineas_segmentos: list[str] = []
+    permitidos: set[str] = set()
+    for segmento in dudosos:
+        candidatos = segmento["candidatos"][:8]
+        permitidos.update(producto["id"] for producto in candidatos)
+        listado = (
+            "; ".join(
+                f"{producto['id']}: {producto.get('nombre', producto['id'])} "
+                f"({producto.get('presentacion', '')})"
+                for producto in candidatos
+            )
+            or "sin candidatos"
+        )
+        lineas_segmentos.append(f'- "{segmento["segmento"]}": {listado}')
     mensajes = [
         {
             "role": "system",
             "content": (
-                "Eres el intérprete de pedidos de la tienda SaborAndino. "
-                "Lee el mensaje del cliente y responde SOLO un objeto JSON con esta forma: "
-                '{"items": [{"producto_id": "id", "cantidad": entero}], '
-                '"no_entendidos": ["texto"]}. '
-                "Usa únicamente los ids de la lista de productos. La cantidad es un entero "
-                "de 1 o más; si el cliente no dice cantidad, usa 1. "
-                "Si algo no existe en la lista, ponlo en no_entendidos y nunca inventes ids. "
-                "No calcules precios ni totales. Sin texto adicional.\n"
-                f"Productos válidos:\n{_catalogo_para_prompt(catalogo)}"
-                f"{ejemplo_texto}"
+                "Eres el interprete de pedidos de la tienda SaborAndino. "
+                "Responde SOLO este JSON: "
+                '{"items": [{"producto_id": "...", "cantidad": N}], '
+                '"no_entendidos": ["..."]}. '
+                "Usa unicamente los ids candidatos de cada segmento. "
+                "Cantidad entera de 1 o mas (1 si no se dice). "
+                "Si un segmento no tiene candidato valido, pon su texto en no_entendidos. "
+                "Sin explicaciones ni texto adicional."
             ),
         },
-        {"role": "user", "content": str(texto)},
+        {
+            "role": "user",
+            "content": "Segmentos dudosos del mensaje:\n" + "\n".join(lineas_segmentos),
+        },
     ]
 
     try:
-        timeout_modelo = _timeout_para_modelo(config, plazo_segundos, inicio)
+        timeout_modelo = _timeout_para_modelo(config_efectiva, plazo_segundos, inicio)
         if timeout_modelo < 0.1:
-            return respaldo()
+            return resultado(
+                analisis["items"], analisis["no_entendidos"], "respaldo", None
+            )
         resultado_modelo = llamar(mensajes, timeout_modelo)
         datos = _extraer_json(str(resultado_modelo.get("texto", "")))
-        items, no_entendidos = _validar_items_modelo(datos, catalogo)
+        items_modelo, no_entendidos_modelo = _validar_items_modelo(
+            datos, catalogo, permitidos=permitidos
+        )
     except Exception:
         # Intencional: cualquier fallo del modelo (red, timeout, JSON
-        # roto o forma inválida) cae al respaldo sin IA. Nunca se
-        # usa una salida del modelo que no pasó la validación.
-        return respaldo()
+        # roto o forma inválida) deja lo que las reglas lograron. Nunca
+        # se usa una salida del modelo que no pasó la validación.
+        return resultado(analisis["items"], analisis["no_entendidos"], "respaldo", None)
 
+    fusion: dict[str, int] = {}
+    orden_fusion: list[str] = []
+    for item in [*analisis["items"], *items_modelo]:
+        if item["producto_id"] not in fusion:
+            orden_fusion.append(item["producto_id"])
+        fusion[item["producto_id"]] = fusion.get(item["producto_id"], 0) + item["cantidad"]
+    items_finales = [
+        {"producto_id": producto_id, "cantidad": fusion[producto_id]}
+        for producto_id in orden_fusion
+    ]
     metricas = {
         clave: resultado_modelo.get(clave)
         for clave in ("modelo", "latencia_ms", "tokens_por_seg", "tokens_entrada", "tokens_salida")
     }
-    return {"items": items, "no_entendidos": no_entendidos, "modo": "modelo", "metricas": metricas}
+    return resultado(
+        items_finales, [*negativos, *no_entendidos_modelo], "modelo", metricas
+    )
 
 
 def armar_carrito(catalogo: Catalogo, items: list[dict], carrito=None) -> dict:
@@ -389,6 +954,50 @@ def _frase_sin_disparadores(texto_normalizado: str, disparadores: tuple[str, ...
     return " ".join(tokens)
 
 
+def _gramos_de_presentacion(presentacion: str) -> Decimal | None:
+    """Gramos de una presentación como "Funda 50 g" o "Funda 1 kg"; None si no trae."""
+    coincidencia = re.search(r"(\d+(?:[.,]\d+)?)\s*(kg|g)\b", normalizar(presentacion or ""))
+    if coincidencia is None:
+        return None
+    valor = Decimal(coincidencia.group(1).replace(",", "."))
+    return valor * 1000 if coincidencia.group(2) == "kg" else valor
+
+
+def _productos_mencionados(catalogo: Catalogo, texto_normalizado: str) -> list[dict]:
+    """Productos cuyo nombre o presentación comparte palabras con el texto.
+
+    Ordena por cantidad de palabras coincidentes plenas, luego por
+    nombre: sirve para comparar y para sugerir recetas sin agregar
+    nada al carrito.
+    """
+    return [producto for _, producto in _mencionados_con_solape(catalogo, texto_normalizado)]
+
+
+def _mencionados_con_solape(catalogo: Catalogo, texto_normalizado: str) -> list[tuple[int, dict]]:
+    # Tokens completos y sin stopwords: nada de "que" dentro de "queso".
+    tokens = {
+        token
+        for token in texto_normalizado.split()
+        if len(token) >= 2
+        and token
+        not in {"de", "o", "el", "la", "los", "las", "en", "que", "me", "mas", "por", "para", "con", "y", "a", "un", "una", "es", "su", "al"}
+    }
+    candidatos: list[tuple[int, str, str, dict]] = []
+    for producto in catalogo.productos.values():
+        hay_tokens = set(
+            normalizar(
+                f"{producto.get('nombre', '')} {producto.get('presentacion', '')}"
+            ).split()
+        )
+        solape = sum(1 for token in tokens if token in hay_tokens)
+        if solape:
+            candidatos.append(
+                (solape, normalizar(producto.get("nombre", "")), producto["id"], producto)
+            )
+    candidatos.sort(key=lambda item: (-item[0], item[1], item[2]))
+    return [(solape, producto) for solape, _, _, producto in candidatos]
+
+
 def responder_plantilla(texto: str, catalogo: Catalogo, idioma: str = "es") -> str | None:
     """Responde sin modelo cuando la consulta es clara; si no, ``None``.
 
@@ -411,7 +1020,7 @@ def responder_plantilla(texto: str, catalogo: Catalogo, idioma: str = "es") -> s
     if "alerg" in normalizado or "gluten" in normalizado:
         frase = _frase_sin_disparadores(
             normalizado,
-            ("alergico", "alergica", "alergia", "alergenos", "gluten", "soy", "al", "que", "puedo", "usar", "tiene", "tienen"),
+            ("alergico", "alergica", "alergia", "alergenos", "gluten", "soy", "al", "que", "puedo", "usar", "tiene", "tienen", "allergic", "allergy", "allergen", "allergens", "am", "i", "to", "the"),
         )
         candidatos = buscar_producto(catalogo, frase) if frase else []
         encontrado = None
@@ -465,11 +1074,12 @@ def responder_plantilla(texto: str, catalogo: Catalogo, idioma: str = "es") -> s
         encabezado = "Categorías que manejamos:" if es else "Categories we carry:"
         return encabezado + "\n" + "\n".join(lineas)
 
-    if any(palabra in normalizado for palabra in ("stock", "cuantos quedan", "cuantos hay", "disponibles")):
+    if any(palabra in normalizado for palabra in ("stock", "cuantos quedan", "cuantos hay", "disponibles", "queda", "suficiente")):
         frase = _frase_sin_disparadores(
             normalizado,
-            ("cuanto", "cuantos", "stock", "quedan", "hay", "disponibles", "de", "tienen", "tiene"),
+            ("cuanto", "cuantos", "stock", "quedan", "hay", "disponibles", "de", "tienen", "tiene", "how", "much", "many", "of", "is", "there"),
         )
+        frase = " ".join(TRADUCCIONES_INGLES.get(token, token) for token in frase.split())
         producto_encontrado = _buscar_por_palabras(catalogo, frase, frase.split())
         if producto_encontrado is not None:
             encontrados = [producto_encontrado]
@@ -482,10 +1092,220 @@ def responder_plantilla(texto: str, catalogo: Catalogo, idioma: str = "es") -> s
                 else f"We have {stock} available of {nombre} ({producto.get('presentacion', '')})."
             )
 
-    if any(palabra in normalizado for palabra in ("cuesta", "cuanto vale", "precio", "a como")):
-        frase = _frase_sin_disparadores(
-            normalizado, ("cuanto", "cuesta", "vale", "precio", "a", "como", "el", "la", "de")
+    # Presupuesto (P09 Cambio C): el monto sale del texto; no se arma carrito.
+    monto_presupuesto = re.search(r"\$\s*(\d+(?:[.,]\d+)?)", texto or "")
+    if monto_presupuesto and any(
+        fragmento in normalizado
+        for fragmento in ("presupuesto", "me alcanza", "tengo", "budget", "afford", "i have")
+    ):
+        monto = Decimal(monto_presupuesto.group(1).replace(",", "."))
+        return (
+            f"Con {formato_dinero(monto)} puedo sugerirte una cena sencilla. "
+            "Cuéntame qué quieres cocinar y te armo la lista."
+            if es
+            else f"With {formato_dinero(monto)} I can suggest a simple dinner. "
+            "Tell me what you want to cook and I'll build the list."
         )
+
+    # Fiesta o kit sin modelo (P09 Cambio C): no inventa listas.
+    tokens_no = set(normalizado.split())
+    es_fiesta = bool(
+        tokens_no & {"navidad", "navidena", "navideno", "christmas"}
+        or "ano nuevo" in normalizado
+        or "new year" in normalizado
+    )
+    pide_fiesta = bool(
+        tokens_no
+        & {"lista", "kit", "armame", "necesito", "llevo", "cena", "list", "dinner", "party", "build"}
+    )
+    if es_fiesta and pide_fiesta:
+        return (
+            "Para eso te armo un kit. Cuéntame para cuántas personas y qué quieres cocinar."
+            if es
+            else "For that I'll put together a kit for you. Tell me how many people and what you want to cook."
+        )
+
+    # Receta preguntada (P09 Cambio C): sugiere con elegir_receta, sin agregar.
+    if any(
+        fragmento in normalizado
+        for fragmento in (
+            "que puedo cocinar",
+            "que hago",
+            "como hago",
+            "como se hace",
+            "como preparo",
+            "receta de",
+            "what can i cook",
+            "how do i make",
+        )
+    ):
+        receta_encontrada = None
+        tokens_receta = {t for t in normalizado.split() if len(t) >= 4}
+        for receta in sorted(catalogo.recetas.values(), key=lambda r: r["id"]):
+            solape = sum(
+                1
+                for t in tokens_receta
+                if t in normalizar(receta.get("nombre", "")).split()
+            )
+            if solape and (
+                receta_encontrada is None
+                or solape > receta_encontrada[0]
+            ):
+                receta_encontrada = (solape, receta)
+        if receta_encontrada is None:
+            mencionados = _productos_mencionados(catalogo, normalizado)
+            if mencionados:
+                eleccion = elegir_receta(
+                    catalogo, {producto["id"]: 1 for producto in mencionados}
+                )
+                if eleccion["receta"] is not None:
+                    receta_encontrada = (1, eleccion["receta"])
+        if receta_encontrada is not None:
+            receta = receta_encontrada[1]
+            nombre_receta = (
+                receta.get("nombre", "")
+                if es
+                else receta.get("nombre_en", receta.get("nombre", ""))
+            )
+            return (
+                f"Te recomiendo {nombre_receta}: {receta.get('porciones')} "
+                f"porciones, {receta.get('tiempo_minutos')} min. "
+                "¿Quieres que te pase la receta completa?"
+                if es
+                else f"I recommend {nombre_receta}: {receta.get('porciones')} "
+                f"servings, {receta.get('tiempo_minutos')} min. "
+                "Want the full recipe?"
+            )
+
+    # Características (P09 Cambio C): la descripción del dato manda.
+    # «¿Para qué se usa la canela?» entra por aquí igual que «sirve».
+    if any(
+        fragmento in normalizado
+        for fragmento in (
+            "para que sirve",
+            "para que se usa",
+            "para que se utiliza",
+            "para que es",
+            "como se usa",
+            "descripcion de",
+            "descripcion del",
+            "describeme",
+            "que se usa",
+            "se usa para",
+            "que es el",
+            "que es la",
+            "diferencia",
+            "es puro",
+            "es mezclado",
+            "son lo mismo",
+            "used for",
+            "how to use",
+            "how do i use",
+        )
+    ):
+        frase = _frase_sin_disparadores(
+            normalizado,
+            ("para", "que", "sirve", "es", "diferencia", "entre", "y", "o", "puro", "mezclado", "son", "lo", "mismo", "en", "se", "usa", "utiliza", "how", "to", "use", "used", "for", "do", "i", "what", "is", "the", "a", "an"),
+        )
+        frase = " ".join(TRADUCCIONES_INGLES.get(token, token) for token in frase.split())
+        producto_car = _buscar_por_palabras(catalogo, frase, frase.split())
+        if producto_car is not None and producto_car.get("descripcion"):
+            return (
+                f"{producto_car.get('nombre', producto_car['id'])}: "
+                f"{producto_car['descripcion']}"
+            )
+        return (
+            "No tengo más detalle de ese producto, ¿quieres ver su precio?"
+            if es
+            else "I don't have more detail on that product. Do you want to see its price?"
+        )
+
+    # Comparar (P09 Cambio C): precio por gramo calculado por el programa.
+    # Sin signo $ a propósito: es un cálculo comparativo, no un precio de venta.
+    if any(
+        fragmento in normalizado
+        for fragmento in ("conviene", "mas barato", "mas economico", "por gramo", "per gram", "which is cheaper")
+    ):
+        # Solo elegibles con solape de 2+ palabras: evita que un adjetivo
+        # suelto ("entero") arrastre productos ajenos a la comparación.
+        mencionados = _mencionados_con_solape(catalogo, normalizado)
+        con_gramos: list[tuple[dict, Decimal]] = []
+        for solape, producto in mencionados[:5]:
+            if solape < 2:
+                continue
+            gramos = _gramos_de_presentacion(producto.get("presentacion", ""))
+            if gramos:
+                con_gramos.append((producto, gramos))
+        if len(con_gramos) >= 2:
+            # El segundo se elige por el token de nombre más largo que
+            # comparte con el primero ("mozzarella" antes que "bloque").
+            primero, gramos1 = con_gramos[0]
+            tokens_primero = set(normalizar(primero.get("nombre", "")).split())
+            segundo, gramos2 = max(
+                con_gramos[1:],
+                key=lambda par: max(
+                    (len(t) for t in tokens_primero & set(normalizar(par[0].get("nombre", "")).split()) if len(t) >= 4),
+                    default=0,
+                ),
+            )
+            por_gramo1 = (
+                Decimal(str(primero["precio_unitario"])) / gramos1
+            ).quantize(Decimal("0.0001"))
+            por_gramo2 = (
+                Decimal(str(segundo["precio_unitario"])) / gramos2
+            ).quantize(Decimal("0.0001"))
+            if por_gramo1 == por_gramo2:
+                cierre = (
+                    "Cuestan lo mismo por gramo."
+                    if es
+                    else "They cost the same per gram."
+                )
+            else:
+                barato = primero if por_gramo1 < por_gramo2 else segundo
+                cierre = (
+                    f"Rinde más {barato.get('nombre', barato['id'])} por gramo."
+                    if es
+                    else f"{barato.get('nombre', barato['id'])} goes further per gram."
+                )
+            return (
+                f"Por gramo: {primero.get('nombre', '')} ({primero.get('presentacion', '')}) "
+                f"{por_gramo1} por gramo; {segundo.get('nombre', '')} "
+                f"({segundo.get('presentacion', '')}) {por_gramo2} por gramo. {cierre}"
+                if es
+                else f"Per gram: {primero.get('nombre', '')} ({primero.get('presentacion', '')}) "
+                f"{por_gramo1} per gram; {segundo.get('nombre', '')} "
+                f"({segundo.get('presentacion', '')}) {por_gramo2} per gram. {cierre}"
+            )
+        if mencionados:
+            listados = "; ".join(
+                f"{p.get('nombre', p['id'])}: {formato_dinero(p['precio_unitario'])}"
+                for _, p in mencionados[:2]
+            )
+            return (
+                f"No pude comparar por gramo con esos datos. Te muestro los precios: {listados}."
+                if es
+                else f"I couldn't compare those per gram with the data I have. Prices: {listados}."
+            )
+        return (
+            "No pude comparar esos productos con los datos que tengo."
+            if es
+            else "I couldn't compare those products with the data I have."
+        )
+
+    es_pregunta_precio = (
+        any(
+            palabra in normalizado
+            for palabra in ("cuesta", "cuanto vale", "precio", "a como", "a cuanto", "cuanto es")
+        )
+        or "how much" in normalizado
+        or bool(set(normalizado.split()) & {"price", "cost"})
+    )
+    if es_pregunta_precio:
+        frase = _frase_sin_disparadores(
+            normalizado,
+            ("cuanto", "cuesta", "vale", "precio", "a", "como", "el", "la", "de", "how", "much", "is", "the", "does", "do", "cost", "price"),
+        )
+        frase = " ".join(TRADUCCIONES_INGLES.get(token, token) for token in frase.split())
         producto_precio = _buscar_por_palabras(catalogo, frase, frase.split())
         if producto_precio is not None:
             encontrados = [producto_precio]
@@ -512,10 +1332,35 @@ def responder_plantilla(texto: str, catalogo: Catalogo, idioma: str = "es") -> s
 
     if any(palabra in normalizado for palabra in ("tienes", "tiene", "hay")):
         frase = normalizado.split("tienes")[-1].split("hay")[-1].strip()
-        frase = _frase_sin_disparadores(frase, ("tiene", "el", "la", "los", "las"))
-        if frase and not buscar_producto(catalogo, frase):
+        frase = _frase_sin_disparadores(
+            frase,
+            ("tiene", "el", "la", "los", "las", "buenas", "buenos", "hola", "hey", "hello", "hi", "oye", "disculpe", "disculpa"),
+        )
+        frase = " ".join(TRADUCCIONES_INGLES.get(token, token) for token in frase.split())
+        # Búsqueda tolerante («orégano molido» encuentra el orégano seco):
+        # por palabras sueltas, no solo la frase exacta.
+        candidatos = candidatos_desde_texto(catalogo, frase) if frase else []
+        if frase and not candidatos:
             if not buscar_producto(catalogo, frase.split()[-1] if frase.split() else ""):
                 return ERR_PRODUCTO if es else "I could not find that product at SaborAndino."
+        elif frase and len(frase.split()) <= 3 and candidatos:
+            # «¿Tiene cúrcuma?» es pregunta de disponibilidad: se responde
+            # con lo que hay (sin precio y sin agregar nada al carrito).
+            # Solo candidatos cuyo nombre trae la PRIMERA palabra buscada
+            # («carne molida» → la carne molida, no la pimienta molida; la
+            # búsqueda por etiquetas puede traer congéneres).
+            primer_token = frase.split()[0] if frase.split() else ""
+            relevantes = [
+                p
+                for p in candidatos
+                if primer_token
+                in set(normalizar(f"{p.get('nombre', '')}").split())
+            ]
+            nombres = "; ".join(
+                f"{p.get('nombre', p['id'])} ({p.get('presentacion', '')})"
+                for p in (relevantes or candidatos)[:3]
+            )
+            return f"Sí, tenemos {nombres}." if es else f"Yes, we have {nombres}."
 
     return None
 
@@ -526,23 +1371,46 @@ def atender_mensaje(
     idioma: str = "es",
     **kwargs_interpretar,
 ) -> dict:
-    """Atiende un mensaje: plantilla si es claro, si no interpretación.
+    """Atiende un mensaje según su intención (P09 Cambio A).
 
-    Devuelve siempre ``{tipo, texto, items, no_entendidos, modo,
-    metricas}``. Con plantilla, ``tipo`` es ``"respuesta"`` y
-    ``texto`` trae la respuesta; con pedido, ``tipo`` es ``"pedido"``
-    y manda el resultado de ``interpretar_pedido``.
+    Vacío, manipulación y descuento tienen mensaje fijo; saludo y
+    categorías van a su plantilla; pregunta va solo a plantillas del
+    catálogo y **nunca** agrega al carrito; pedido sigue el flujo de
+    interpretación actual, salvo cantidad negativa, que se rechaza
+    con su mensaje fijo. Devuelve siempre ``{tipo, texto, items,
+    no_entendidos, modo, metricas}``.
     """
-    plantilla = responder_plantilla(texto, catalogo, idioma)
-    if plantilla is not None:
+    if idioma not in TITULOS:
+        raise ValueError("El idioma debe ser 'es' o 'en'.")
+
+    def respuesta_fija(texto_fijo: str) -> dict:
         return {
             "tipo": "respuesta",
-            "texto": plantilla,
+            "texto": texto_fijo,
             "items": [],
             "no_entendidos": [],
             "modo": "plantilla",
             "metricas": None,
+            "avisos_similares": [],
+            "confianza": None,
+            "correcciones_ortograficas": [],
         }
+
+    intencion = clasificar_intencion(texto)
+    if intencion == "vacio":
+        return respuesta_fija(MSG_PEDIR_ALGO[idioma])
+    if intencion == "manipulacion":
+        return respuesta_fija(MSG_NO_PUEDO[idioma])
+    if intencion == "descuento":
+        return respuesta_fija(MSG_DESCUENTO[idioma])
+    if intencion == "saludo":
+        return respuesta_fija(MENSAJE_BIENVENIDA[idioma])
+    if intencion in ("categorias", "pregunta"):
+        plantilla = responder_plantilla(texto, catalogo, idioma)
+        return respuesta_fija(plantilla if plantilla is not None else MSG_PEDIR_ALGO[idioma])
+    if _cantidad_negativa(texto):
+        return respuesta_fija(MSG_NO_ENTIENDO_CANTIDAD[idioma])
+
     interpretacion = interpretar_pedido(texto, catalogo, **kwargs_interpretar)
     return {
         "tipo": "pedido",
@@ -551,6 +1419,9 @@ def atender_mensaje(
         "no_entendidos": interpretacion["no_entendidos"],
         "modo": interpretacion["modo"],
         "metricas": interpretacion["metricas"],
+        "avisos_similares": interpretacion.get("avisos_similares", []),
+        "confianza": interpretacion.get("confianza"),
+        "correcciones_ortograficas": interpretacion.get("correcciones_ortograficas", []),
     }
 
 
@@ -645,6 +1516,11 @@ def redactar_plantilla(datos_flujo: dict, idioma: str = "es") -> str:
         )
         partes.append(cierre)
 
+    # Despedida de la compra confirmada (repartidor, gracias, felices
+    # fiestas, regresa y recordatorio de la receta), igual que en pantalla.
+    if lineas_resumen:
+        partes.extend(burbujas_cierre_venta(datos_flujo, idioma))
+
     return "\n".join(partes)
 
 
@@ -689,13 +1565,19 @@ def redactar_respuesta_detallada(
     llamador=None,
     plazo_segundos: float = PLAZO_MAXIMO_SEGUNDOS,
     ejemplos: list[dict] | None = None,
+    catalogo: Catalogo | None = None,
 ) -> dict:
-    """Redacta con el modelo y verifica el texto contra los datos.
+    """Arma la respuesta con plantilla; el modelo solo abre si está activado.
 
-    Devuelve ``{texto, modo, metricas}`` con ``modo`` en ``"modelo"``
-    solo si el texto pasó ``_verificar_texto``; en cualquier otro
-    caso (fallo, timeout, sin el total exacto o con un monto
-    desconocido) devuelve la plantilla fija con ``modo="plantilla"``.
+    Por defecto (``LLM_REDACT_WITH_MODEL`` apagado) no se llama a
+    ningún modelo: devuelve la plantilla fija con ``modo="plantilla"``
+    (P11 Cambio 4). Con la opción encendida, el modelo escribe UNA
+    frase amable de apertura (máx. 25 palabras, ``max_tokens=60``) y
+    el resto sigue siendo plantilla; la frase se descarta si trae
+    ``$``, dígitos, un emoji, más de 25 palabras o un producto que
+    no está en el carrito (esto último solo si se pasa ``catalogo``,
+    buscando el nombre completo en el catálogo). ``ejemplos`` se
+    conserva por compatibilidad y ya no se usa en el prompt.
     """
     if idioma not in TITULOS:
         raise ValueError("El idioma debe ser 'es' o 'en'.")
@@ -703,59 +1585,86 @@ def redactar_respuesta_detallada(
     def plantilla() -> dict:
         return {"texto": redactar_plantilla(datos_flujo, idioma), "modo": "plantilla", "metricas": None}
 
+    config_efectiva = config if config is not None else obtener_config()
+    if not config_efectiva.redact_with_model:
+        return plantilla()
     if plazo_segundos <= 0:
         return plantilla()
 
     def llamar(mensajes: list[dict], timeout: float) -> dict:
         if llamador is not None:
             return llamador(mensajes, timeout)
-        return llamar_modelo(mensajes, timeout=timeout, transporte=transporte, config=config)
-
-    if ejemplos is None:
-        ejemplos = cargar_ejemplos_few_shot()
-    bloque_ejemplos = ""
-    for ejemplo in ejemplos:
-        bloque_ejemplos += (
-            f"\nEjemplo ({ejemplo['tipo']}): Cliente: {ejemplo['pregunta']} "
-            f"Respuesta ideal: {ejemplo['respuesta_esperada']}"
+        return llamar_modelo(
+            mensajes,
+            timeout=timeout,
+            transporte=transporte,
+            config=config_efectiva,
+            modelo=config_efectiva.model_id or None,
+            max_tokens=60,
+            reasoning_effort="minimal",
         )
 
     idioma_nombre = "español" if idioma == "es" else "inglés (English)"
+    nombres_carrito = [
+        linea.get("nombre", linea.get("id", ""))
+        for linea in (datos_flujo.get("resumen") or {}).get("lineas", [])
+    ]
     mensajes = [
         {
             "role": "system",
             "content": (
-                "Redacta la respuesta de compra de la tienda SaborAndino en "
-                f"{idioma_nombre}, con tono natural de vendedor de barrio, amable y breve. "
-                "Usa SOLO los datos y montos dados: no cambies ningún número, no inventes "
-                "productos ni precios, y copia el TOTAL exacto tal como se indica. "
-                "Los ingredientes de tu cocina van sin precio, nunca. "
-                "La sugerencia de venta cruzada se ofrece sin presionar."
-                f"{bloque_ejemplos}"
+                "Escribe SOLO una frase amable de apertura para el mensaje de compra "
+                f"de la tienda SaborAndino, en {idioma_nombre}, tono de vendedor de "
+                "barrio, natural y breve. Máximo 25 palabras. Sin números, sin "
+                "precios, sin productos, sin emojis. Solo la frase, sin comillas."
             ),
         },
-        {"role": "user", "content": _datos_para_prompt(datos_flujo)},
+        {
+            "role": "user",
+            "content": (
+                "Productos del cliente: "
+                + (", ".join(nombres_carrito) or "ninguno")
+                + ". Escribe solo la frase de apertura."
+            ),
+        },
     ]
 
     inicio = time.perf_counter()
     try:
-        timeout_modelo = _timeout_para_modelo(config, plazo_segundos, inicio)
+        timeout_modelo = _timeout_para_modelo(config_efectiva, plazo_segundos, inicio)
         if timeout_modelo < 0.1:
             return plantilla()
         resultado_modelo = llamar(mensajes, timeout_modelo)
-        texto_modelo = str(resultado_modelo.get("texto", ""))
+        frase = " ".join(str(resultado_modelo.get("texto", "")).split())
     except Exception:
         # Mismo criterio que al interpretar: fallo del modelo, plantilla.
         return plantilla()
 
-    if not _verificar_texto(texto_modelo, datos_flujo):
+    if not frase or len(frase.split()) > 25:
         return plantilla()
+    if "$" in frase or re.search(r"\d", frase) or _PATRON_EMOJI.search(frase):
+        return plantilla()
+    if catalogo is not None:
+        ids_carrito = {
+            linea.get("id")
+            for linea in (datos_flujo.get("resumen") or {}).get("lineas", [])
+        }
+        frase_normalizada = normalizar(frase)
+        for producto in catalogo.productos.values():
+            if producto["id"] in ids_carrito:
+                continue
+            if normalizar(producto.get("nombre", "")) in frase_normalizada:
+                return plantilla()
 
     metricas = {
         clave: resultado_modelo.get(clave)
         for clave in ("modelo", "latencia_ms", "tokens_por_seg", "tokens_entrada", "tokens_salida")
     }
-    return {"texto": texto_modelo, "modo": "modelo", "metricas": metricas}
+    return {
+        "texto": f"{frase}\n\n{redactar_plantilla(datos_flujo, idioma)}",
+        "modo": "modelo",
+        "metricas": metricas,
+    }
 
 
 def redactar_respuesta(datos_flujo: dict, idioma: str = "es", **kwargs) -> str:
