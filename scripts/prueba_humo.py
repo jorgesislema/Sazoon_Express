@@ -62,9 +62,9 @@ CASOS = [
         '{"items": [], "no_entendidos": ["pavo"]}',
     ),
     (
-        "json_roto_respaldo",
+        "reglas_sin_modelo",
         "2 fundas de comino, tres huevos",
-        "esto no es JSON {",
+        '{"items": [], "no_entendidos": []}',
     ),
     (
         "saludo",
