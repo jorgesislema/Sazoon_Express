@@ -61,28 +61,53 @@ def crear_carrito(catalogo: Optional[Catalogo] = None) -> Carrito:
     return Carrito(catalogo=catalogo, items={})
 
 
-def _items_de(carrito) -> dict[str, int]:
-    """Copia los ítems del carrito, sea ``Carrito`` o diccionario simple."""
-    if isinstance(carrito, Carrito):
-        return dict(carrito.items)
+def items_de_carrito(carrito) -> dict[str, int]:
+    """Ítems id→cantidad de un carrito, incluidas las formas restauradas.
+
+    Acepta ``Carrito``, un diccionario simple id→cantidad y las formas
+    que deja una sesión restaurada o una clase recargada por el
+    vigilante de Streamlit: un objeto con atributo ``items`` (dict) y
+    el diccionario serializado ``{"items": {...}, "catalogo": ...}``.
+    Cualquier otra cosa conserva el ``TypeError`` del contrato original.
+    """
     if isinstance(carrito, dict):
+        interno = carrito.get("items")
+        if isinstance(interno, dict) and set(carrito) <= {"items", "catalogo"}:
+            return dict(interno)
         return dict(carrito)
+    items = getattr(carrito, "items", None)
+    if isinstance(items, dict):
+        return dict(items)
     raise TypeError("El carrito debe ser un Carrito o un diccionario de id a cantidad.")
 
 
+def _items_de(carrito) -> dict[str, int]:
+    """Copia los ítems del carrito (ver :func:`items_de_carrito`)."""
+    return items_de_carrito(carrito)
+
+
 def _catalogo_efectivo(carrito, catalogo: Optional[Catalogo]) -> Optional[Catalogo]:
-    """El catálogo explícito tiene prioridad; si no hay, se usa el del carrito."""
+    """El catálogo explícito tiene prioridad; si no hay, se usa el del carrito.
+
+    Un carrito restaurado (otra clase, mismo atributo ``catalogo``)
+    también aporta su catálogo, sea o no de la clase vigente.
+    """
     if catalogo is not None:
         return catalogo
     if isinstance(carrito, Carrito):
         return carrito.catalogo
-    return None
+    catalogo_attr = getattr(carrito, "catalogo", None)
+    return catalogo_attr if isinstance(getattr(carrito, "items", None), dict) else None
 
 
 def _nuevo_carrito(modelo, items: dict[str, int], catalogo: Optional[Catalogo]):
     """Construye el carrito nuevo conservando el tipo recibido."""
     efectivo = _catalogo_efectivo(modelo, catalogo)
-    if isinstance(modelo, Carrito) or efectivo is not None:
+    if (
+        isinstance(modelo, Carrito)
+        or isinstance(getattr(modelo, "items", None), dict)
+        or efectivo is not None
+    ):
         return Carrito(catalogo=efectivo, items=items)
     return dict(items)
 
