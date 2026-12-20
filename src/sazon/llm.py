@@ -16,6 +16,7 @@ proveedor. Si el proveedor no entrega tokens, el campo queda en
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import socket
@@ -23,6 +24,7 @@ import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 TIMEOUT_DEFAULT_SEGUNDOS = 6
@@ -77,6 +79,13 @@ class ConfigLLM:
     # Solo con LLM_REDACT_WITH_MODEL=true el modelo redacta una frase
     # de apertura (P11 Cambio 4); por defecto manda la plantilla.
     redact_with_model: bool = False
+    # Límites de gasto (P16 Parte D; variables MODEL_*): por persona y
+    # por día (zona de Quito), topes de tokens/caracteres y apagado total.
+    max_calls_per_user_hour: int = 20
+    max_calls_per_day: int = 300
+    max_output_tokens: int = 150
+    max_input_chars: int = 800
+    kill_switch: bool = False
 
     def modelo_para_interpretar(self) -> str:
         """Modelo de parseo: el dedicado, el liviano o el principal, en ese orden."""
@@ -154,6 +163,22 @@ def obtener_config(ruta_env: str | Path | None = None) -> ConfigLLM:
     # Una sola decisión (P12 B1): LLM_PROVIDER=nebius usa las variables
     # NEBIUS_* (host, clave e id del entorno); cualquier otro valor
     # (incluido vacío) sigue con SenseNova como hasta ahora.
+    def _entero_positivo(nombre: str, defecto: int) -> int:
+        try:
+            numero = int(float(valor(nombre) or defecto))
+        except (TypeError, ValueError):
+            return defecto
+        return numero if numero > 0 else defecto
+
+    limites = {
+        "max_calls_per_user_hour": _entero_positivo("MODEL_CALLS_PER_USER_HOUR", 20),
+        "max_calls_per_day": _entero_positivo("MODEL_CALLS_PER_DAY", 300),
+        "max_output_tokens": _entero_positivo("MODEL_MAX_OUTPUT_TOKENS", 150),
+        "max_input_chars": _entero_positivo("MODEL_MAX_INPUT_CHARS", 800),
+        "kill_switch": valor("MODEL_KILL_SWITCH").strip().casefold()
+        in {"true", "1", "yes", "si", "sí"},
+    }
+
     proveedor = valor("LLM_PROVIDER").strip().casefold() or PROVEEDOR_DEFAULT
     if proveedor == "nebius":
         modelo_nebius = valor("NEBIUS_MODEL_ID")
@@ -169,6 +194,7 @@ def obtener_config(ruta_env: str | Path | None = None) -> ConfigLLM:
             # Con Nebius y clave, el modelo también redacta la frase de
             # apertura (P12 B3); sin clave no hay llamada posible.
             redact_with_model=redactar or bool(clave_nebius and modelo_nebius),
+            **limites,
         )
 
     return ConfigLLM(
@@ -181,7 +207,112 @@ def obtener_config(ruta_env: str | Path | None = None) -> ConfigLLM:
         model_parse=valor("LLM_MODEL_PARSE") or liviano or principal,
         model_light=liviano,
         redact_with_model=redactar,
+        **limites,
     )
+
+
+# --- Límites de gasto (P16 Parte D): contadores en memoria + archivo chico ---
+# El archivo solo guarda conteos y horas (sin mensajes del cliente); si el
+# proceso se reinicia, los contadores se pierden (aceptado en P16).
+
+
+def _ruta_contadores() -> Path:
+    return Path(__file__).resolve().parents[2] / "logs" / "modelo_contadores.json"
+
+
+def _ahora_qto() -> datetime:
+    # Guayaquil es UTC-5 fijo (sin horario de verano en Ecuador).
+    return datetime.now(timezone(timedelta(hours=-5)))
+
+
+def _estado_contadores_vacio() -> dict:
+    return {"ventana_hora": None, "por_usuario": {}, "dia": None, "total_dia": 0, "circuito_hasta": 0}
+
+
+_MEM_CONTADORES: dict[str, dict] = {}
+
+
+def _cargar_contadores(ruta: Path | None = None) -> dict:
+    # En memoria primero (el hosted reinicia el proceso: el archivo es
+    # solo respaldo cuando hay disco, P17), indexado por ruta resuelta.
+    ruta_efectiva = ruta or _ruta_contadores()
+    clave = str(ruta_efectiva)
+    if clave in _MEM_CONTADORES:
+        return copy.deepcopy(_MEM_CONTADORES[clave])
+    try:
+        datos = json.loads(ruta_efectiva.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        datos = None
+    if not isinstance(datos, dict):
+        estado = _estado_contadores_vacio()
+    else:
+        estado = _estado_contadores_vacio()
+        estado.update({k: datos.get(k, v) for k, v in estado.items()})
+    _MEM_CONTADORES[clave] = copy.deepcopy(estado)
+    return estado
+
+
+def _guardar_contadores(estado: dict, ruta: Path | None = None) -> None:
+    ruta = ruta or _ruta_contadores()
+    _MEM_CONTADORES[str(ruta)] = copy.deepcopy(estado)
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_text(json.dumps(estado, ensure_ascii=False), encoding="utf-8")
+    except OSError:
+        pass  # sin persistencia el conteo en memoria del proceso sigue valiendo
+
+
+def _normalizar_contadores(estado: dict, ahora: datetime) -> dict:
+    ventana = int(ahora.timestamp()) // 3600
+    if estado.get("ventana_hora") != ventana:
+        estado["ventana_hora"] = ventana
+        estado["por_usuario"] = {}
+    dia = ahora.date().isoformat()
+    if estado.get("dia") != dia:
+        estado["dia"] = dia
+        estado["total_dia"] = 0
+    return estado
+
+
+def puede_llamar_modelo(config: ConfigLLM, usuario: str | None = None, ruta: Path | None = None) -> bool:
+    """¿Hay presupuesto para otra llamada? (kill switch, circuito, topes)."""
+    if config.kill_switch:
+        return False
+    if usuario is None:
+        return True
+    ahora = _ahora_qto()
+    estado = _normalizar_contadores(_cargar_contadores(ruta), ahora)
+    if estado.get("circuito_hasta", 0) > ahora.timestamp():
+        return False
+    if estado["por_usuario"].get(usuario, 0) >= config.max_calls_per_user_hour:
+        return False
+    if estado["total_dia"] >= config.max_calls_per_day:
+        return False
+    return True
+
+
+def registrar_llamada_modelo(config: ConfigLLM, usuario: str | None = None, fallo_circuito: bool = False, ruta: Path | None = None) -> None:
+    """Cuenta una llamada ya hecha; abre el cortacircuitos si aplica."""
+    ahora = _ahora_qto()
+    estado = _normalizar_contadores(_cargar_contadores(ruta), ahora)
+    if usuario is not None:
+        estado["por_usuario"][usuario] = estado["por_usuario"].get(usuario, 0) + 1
+        estado["total_dia"] = estado.get("total_dia", 0) + 1
+    if fallo_circuito:
+        estado["circuito_hasta"] = ahora.timestamp() + 300
+    _guardar_contadores(estado, ruta)
+
+
+def es_fallo_circuito(error: Exception | None = None, latencia_ms: float | None = None) -> bool:
+    """Saldo/límite (402, 429), tiempo agotado o respuesta > 6 s (P16 D2)."""
+    if latencia_ms is not None and latencia_ms > 6000:
+        return True
+    if error is None:
+        return False
+    if isinstance(error, (ErrorTiempoLLM, TimeoutError, socket.timeout)):
+        return True
+    texto = str(error)
+    return "402" in texto or "429" in texto
 
 
 def _url_chat_completions(base_url: str) -> str:
@@ -311,6 +442,12 @@ def llamar_modelo(
         raise ValueError("El tiempo límite debe ser mayor que cero.")
 
     payload = {"model": modelo_efectivo, "messages": mensajes, "temperature": 0}
+    if config.max_output_tokens and config.max_output_tokens > 0:
+        max_tokens = (
+            min(int(max_tokens), config.max_output_tokens)
+            if max_tokens is not None
+            else config.max_output_tokens
+        )
     if max_tokens is not None:
         payload["max_tokens"] = int(max_tokens)
     if reasoning_effort is not None:

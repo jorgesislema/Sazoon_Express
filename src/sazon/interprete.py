@@ -19,6 +19,7 @@ fija. El plazo duro por mensaje es de 15 segundos.
 from __future__ import annotations
 
 import json
+import math
 import re
 import time
 from decimal import Decimal
@@ -31,8 +32,11 @@ from sazon.recetas import elegir_receta
 from sazon.llm import (
     PLAZO_MAXIMO_SEGUNDOS,
     ConfigLLM,
+    es_fallo_circuito,
     llamar_modelo,
     obtener_config,
+    puede_llamar_modelo,
+    registrar_llamada_modelo,
 )
 
 # Tipos de qa_dataset.json elegidos como ejemplos (few-shot), en orden.
@@ -85,6 +89,7 @@ TRADUCCIONES_INGLES = {
     "chicken": "pollo",
     "lentils": "lenteja",
     "garlic": "ajo",
+    "pepper": "pimienta",
 }
 
 # Palabras que acompañan a la cantidad y no buscan producto.
@@ -295,6 +300,7 @@ def clasificar_intencion(texto: str) -> str:
 _PATRON_PREGUNTA_USO = re.compile(
     r"\bpara\s+qu[eé]\s+(?:se\s+)?(?:usa|utiliza|sirve|es)\b"
     r"(?:\s+(?:el|la|los|las))?\s+(.+?)\s*\??\s*$"
+    r"|\bsirve\s+para\s+(?:(?:el|la|los|las)\s+)?(.+?)\s*\??\s*$"
     r"|\bcomo\s+se\s+usa\s+(?:(?:el|la|los|las)\s+)?(.+?)\s*\??\s*$"
     r"|\bdescripci[oó]n\s+(?:de|del)\s+(.+?)\s*\??\s*$"
     r"|\bdescr[ií]beme\s+(?:(?:el|la|los|las)\s+)?(.+?)\s*\??\s*$"
@@ -318,7 +324,14 @@ def extraer_pregunta_uso(texto: str) -> tuple[str, str | None]:
     if not coincidencia:
         return crudo, None
     producto = next(g for g in coincidencia.groups() if g).strip().rstrip(".?¿¡")
-    if any(p in normalizar(producto) for p in ("precio", "cuesta", "cuanto", "total", "cost")):
+    if any(
+        p in normalizar(producto)
+        for p in (
+            "precio", "cuesta", "cuanto", "total", "cost", "economico",
+            "barato", "mejor", "conviene", "rinde", "diferencia",
+            "cheaper", "better",
+        )
+    ):
         return crudo, None
     orden = crudo[: coincidencia.start()].strip().rstrip(",")
     orden = re.sub(r"\b(?:y|and|plus)\s*$", "", orden, flags=re.IGNORECASE).strip()
@@ -603,6 +616,186 @@ def _buscar_por_palabras(catalogo: Catalogo, frase: str, tokens: list[str]) -> d
     return candidatos[0] if candidatos else None
 
 
+_UNIDADES_CANTIDAD = {
+    "kilo": "kg", "kilos": "kg", "kg": "kg",
+    "libra": "lb", "libras": "lb", "lb": "lb", "lbs": "lb",
+    "litro": "l", "litros": "l", "l": "l",
+    "funda": "funda", "fundas": "funda",
+    "paquete": "paquete", "paquetes": "paquete",
+    "unidad": "unidad", "unidades": "unidad",
+    "sobre": "sobre", "sobres": "sobre",
+    "botella": "botella", "botellas": "botella",
+    "envase": "envase", "envases": "envase",
+    "caja": "caja", "cajas": "caja",
+}
+_DIGITOS_CANTIDAD = {"cero", "medio", "media", "half"}
+
+
+def _es_token_cantidad(token_normalizado: str) -> bool:
+    return bool(
+        token_normalizado.isdigit()
+        or re.fullmatch(r"\d+(?:\.\d+)?", token_normalizado)
+        or re.fullmatch(r"x\d+", token_normalizado)
+        or token_normalizado in NUMEROS_PALABRA
+        or token_normalizado in _DIGITOS_CANTIDAD
+    )
+
+
+def _separar_por_cantidades(texto: str) -> str:
+    """Inserta « | » antes de cada cantidad que abre un producto nuevo (P18).
+
+    Sin comas, «3 kilos de arroz tres litros de leche 2 de crema» son tres
+    pedidos: se corta antes de «tres» y de «2» porque el token anterior ya
+    es nombre de producto, no un verbo de orden ni separador.
+    """
+    crudo = str(texto or "")
+    tokens = list(re.finditer(r"\S+", crudo))
+    if len(tokens) < 3:
+        return crudo
+    verbos_apertura = {
+        "dame", "deme", "denme", "quiero", "ponme", "agrega", "agregame",
+        "anade", "llevo", "compra", "comprar", "necesito", "mandame",
+        "traeme", "echame", "y", "e", "and", "plus", "with", "mas", "con",
+    }
+    cortes: list[int] = []
+    for indice, coincidencia in enumerate(tokens):
+        if indice == 0:
+            continue
+        token = normalizar(coincidencia.group(0))
+        if not _es_token_cantidad(token):
+            continue
+        anterior = normalizar(tokens[indice - 1].group(0)).strip(",;+()")
+        if anterior in verbos_apertura:
+            continue
+        inicio = coincidencia.start()
+        previo = crudo[:inicio].rstrip()
+        if previo and previo[-1] in ",;+|&\n":
+            continue
+        cortes.append(inicio)
+    for inicio in reversed(cortes):
+        crudo = crudo[:inicio] + " | " + crudo[inicio:]
+    return crudo
+
+
+def _peso_por_unidad_kg(producto: dict) -> float | None:
+    """Peso por presentación en kg, desde la presentación del dato."""
+    presentacion = normalizar(producto.get("presentacion", ""))
+    coincidencia = re.search(r"(\d+(?:\.\d+)?)\s*(kg|g)\b", presentacion)
+    if coincidencia:
+        valor = float(coincidencia.group(1))
+        return valor if coincidencia.group(2) == "kg" else valor / 1000
+    if "libra" in presentacion.split():
+        return 0.45359237
+    return None
+
+
+def _volumen_por_unidad_l(producto: dict) -> float | None:
+    """Volumen por presentación en litros, desde la presentación del dato."""
+    presentacion = normalizar(producto.get("presentacion", ""))
+    coincidencia = re.search(r"(\d+(?:\.\d+)?)\s*(ml|l)\b", presentacion)
+    if not coincidencia:
+        return None
+    valor = float(coincidencia.group(1))
+    return valor / 1000 if coincidencia.group(2) == "ml" else valor
+
+
+def es_por_peso_o_volumen(producto: dict) -> bool:
+    """True si la presentación se vende por peso o volumen (kilos/litros)."""
+    return _peso_por_unidad_kg(producto) is not None or _volumen_por_unidad_l(producto) is not None
+
+
+def _fmt_cantidad(valor) -> str:
+    numero = float(valor)
+    return str(int(numero)) if numero.is_integer() else ("0,5" if numero == 0.5 else str(numero))
+
+
+def _convertir_cantidad(catalogo, elegido, cantidad, unidad):
+    """Convierte cantidad+unidad a ítems de carrito (P18 Arreglos 4–6).
+
+    Devuelve ``(items, linea_conversion, pregunta)`` con a lo sumo uno de
+    línea/pregunta con valor. Sin conversión posible (medio en conteo,
+    unidad sin peso/volumen en el dato), pregunta y no agrega.
+    """
+    nombre = elegido.get("nombre", elegido["id"])
+    pregunta = {"producto_id": elegido["id"], "cantidad": cantidad, "unidad": unidad or ""}
+    if unidad is None or unidad in ("funda", "paquete", "unidad", "sobre", "botella", "envase", "caja"):
+        if float(cantidad) == 0.5:
+            return None, None, pregunta
+        if float(cantidad).is_integer():
+            # Incluye 0: la validación de siempre (armar_carrito) da el error fijo.
+            return [(elegido["id"], int(cantidad))], None, None
+        return None, None, pregunta
+    if unidad == "l":
+        por_unidad = _volumen_por_unidad_l(elegido)
+        if por_unidad is None:
+            return None, None, pregunta
+        # Presentación menor que 1 litro (p. ej. envase 200 ml): la cantidad
+        # pedida en litros cuenta como envases (caso P18: «un litro de crema»
+        # es 1 envase, no 5). Con presentación de 1 litro o más, se convierte.
+        if por_unidad < 1:
+            if float(cantidad) != int(cantidad) or cantidad < 1:
+                return None, None, pregunta
+            return [(elegido["id"], int(cantidad))], None, None
+        unidades = max(1, math.ceil(float(cantidad) / por_unidad - 1e-9))
+        items = [(elegido["id"], unidades)]
+        if float(cantidad) != int(cantidad) or unidades != cantidad:
+            linea = (
+                f"{_fmt_cantidad(cantidad)} litros = {unidades} x "
+                f"{elegido.get('presentacion', '')}"
+            )
+            return items, linea, None
+        return items, None, None
+    # Peso (kg o lb)
+    por_unidad = _peso_por_unidad_kg(elegido)
+    if por_unidad is None:
+        return None, None, pregunta
+    peso_kg = float(cantidad) * (1.0 if unidad == "kg" else 0.45359237)
+    items: list[tuple[str, int]] = []
+    if unidad == "kg":
+        token_principal = next(
+            (t for t in normalizar(nombre).split() if len(t) >= 3), ""
+        )
+        familia_kg = []
+        for prod in catalogo.productos.values():
+            per = _peso_por_unidad_kg(prod)
+            tokens_prod = normalizar(prod.get("nombre", "")).split()
+            if per is not None and per >= 0.9 and tokens_prod and tokens_prod[0] == token_principal:
+                familia_kg.append((per, prod))
+        familia_kg.sort(key=lambda par: -par[0])
+        restante = peso_kg
+        for per, prod in familia_kg:
+            while restante >= per - 1e-9:
+                items.append((prod["id"], 1))
+                restante -= per
+        if restante > 0.001:
+            items.append((elegido["id"], max(1, math.ceil(restante / por_unidad - 1e-9))))
+    else:
+        items = [(elegido["id"], max(1, math.ceil(peso_kg / por_unidad - 1e-9)))]
+    if not items:
+        items = [(elegido["id"], 1)]
+    # Agrupar misma presentación para la línea de conversión.
+    agrupados: dict[str, int] = {}
+    for pid, cant in items:
+        agrupados[pid] = agrupados.get(pid, 0) + cant
+    items_agrupados = list(agrupados.items())
+    conversion = None
+    directa = len(items_agrupados) == 1 and items_agrupados[0] == (elegido["id"], int(cantidad)) if float(cantidad).is_integer() else False
+    if not directa:
+        unidad_txt = "kg" if unidad == "kg" else "libras"
+        partes = []
+        for pid, cant in items_agrupados:
+            prod = catalogo.productos[pid]
+            per = _peso_por_unidad_kg(prod) or 0
+            if unidad == "kg" and per >= 0.9:
+                partes.append(f"{cant} x {prod.get('presentacion', '')}")
+            elif unidad == "lb":
+                partes.append(f"{cant} libras")
+            else:
+                partes.append(f"{cant} x {prod.get('presentacion', '')}")
+        conversion = f"{_fmt_cantidad(cantidad)} {unidad_txt} = {' + '.join(partes)}"
+    return items_agrupados, conversion, None
+
+
 def _analizar_reglas(texto: str, catalogo: Catalogo) -> dict:
     """Analiza el pedido solo con reglas (P11 Cambio 1), sin llamar al modelo.
 
@@ -614,12 +807,15 @@ def _analizar_reglas(texto: str, catalogo: Catalogo) -> dict:
     Cambio 6, con aviso) o `dudoso` (ninguno claro: candidato a modelo).
     La cantidad jamás sale de un monto con `$` ni de un porcentaje.
     """
+    texto = _separar_por_cantidades(str(texto or ""))
     segmentos: list[dict] = []
     items: dict[str, int] = {}
     orden: list[str] = []
     no_entendidos: list[str] = []
     avisos: list[dict] = []
     correcciones: list[dict] = []
+    preguntas: list[dict] = []
+    conversiones: list[str] = []
 
     # Guarda P14: intención de compra en el mensaje completo (verbo de
     # orden o dígito en cualquier segmento) para no agregar productos
@@ -635,7 +831,7 @@ def _analizar_reglas(texto: str, catalogo: Catalogo) -> dict:
     )
 
     for segmento in re.split(
-        r"[,;+]|\s+&\s+|\b(?:y|e|and|plus|with|mas|más)\b",
+        r"[,;+|]|\s+&\s+|\b(?:y|e|and|plus|with|mas|más)\b",
         texto,
         flags=re.IGNORECASE,
     ):
@@ -654,17 +850,26 @@ def _analizar_reglas(texto: str, catalogo: Catalogo) -> dict:
         segmento_limpio = re.sub(r"\d+(?:[.,]\d+)?\s*%", " ", segmento_limpio)
         tokens = normalizar(segmento_limpio).split()
         cantidad = 1
+        unidad_segmento = None
         resto: list[str] = []
         cantidad_tomada = False
         for token in tokens:
-            if not cantidad_tomada and token.isdigit():
-                cantidad, cantidad_tomada = int(token), True
+            if not cantidad_tomada and re.fullmatch(r"\d+(?:\.\d+)?", token):
+                cantidad = float(token) if "." in token else int(token)
+                cantidad_tomada = True
+                continue
+            if not cantidad_tomada and token in ("medio", "media", "half"):
+                cantidad, cantidad_tomada = 0.5, True
                 continue
             if not cantidad_tomada and token in NUMEROS_PALABRA:
                 cantidad, cantidad_tomada = NUMEROS_PALABRA[token], True
                 continue
             if not cantidad_tomada and re.fullmatch(r"x\d+", token):
                 cantidad, cantidad_tomada = int(token[1:]), True
+                continue
+            if token in _UNIDADES_CANTIDAD:
+                if unidad_segmento is None:
+                    unidad_segmento = _UNIDADES_CANTIDAD[token]
                 continue
             if token in PALABRAS_CANTIDAD:
                 continue
@@ -756,14 +961,32 @@ def _analizar_reglas(texto: str, catalogo: Catalogo) -> dict:
         else:
             elegido, otro, estado = primer, None, "alta"
 
+        # Unidades y conversión (P18 Arreglos 4–6): kilos/litros se convierten
+        # a presentaciones del catálogo diciendo la conversión en una línea;
+        # si la unidad no calza con la venta del producto, se pregunta y no
+        # se agrega nada de este segmento.
+        items_convertidos, conversion_linea, pregunta = _convertir_cantidad(
+            catalogo, elegido, cantidad, unidad_segmento
+        )
+        if pregunta is not None:
+            preguntas.append(pregunta)
+            segmentos.append(
+                {"segmento": segmento, "estado": "dudoso", "cantidad": cantidad,
+                 "candidatos": [], "elegido": None, "otro": None}
+            )
+            no_entendidos.append(segmento)
+            continue
+        if conversion_linea:
+            conversiones.append(conversion_linea)
+
         segmentos.append(
             {"segmento": segmento, "estado": estado, "cantidad": cantidad,
              "candidatos": candidatos, "elegido": elegido, "otro": otro}
         )
-        producto_id = elegido["id"]
-        if producto_id not in items:
-            orden.append(producto_id)
-        items[producto_id] = items.get(producto_id, 0) + cantidad
+        for producto_id, cantidad_item in items_convertidos:
+            if producto_id not in items:
+                orden.append(producto_id)
+            items[producto_id] = items.get(producto_id, 0) + int(cantidad_item)
 
     if any(segmento["estado"] == "dudoso" for segmento in segmentos):
         confianza = "baja"
@@ -781,6 +1004,8 @@ def _analizar_reglas(texto: str, catalogo: Catalogo) -> dict:
         "avisos_similares": avisos,
         "confianza": confianza,
         "correcciones_ortograficas": correcciones,
+        "preguntas": preguntas,
+        "conversiones": conversiones,
     }
 
 
@@ -841,6 +1066,7 @@ def interpretar_pedido(
     llamador=None,
     plazo_segundos: float = PLAZO_MAXIMO_SEGUNDOS,
     ejemplos: list[dict] | None = None,
+    usuario_modelo: str | None = None,
 ) -> dict:
     """Convierte un mensaje del cliente en ítems, reglas primero (P11).
 
@@ -901,6 +1127,8 @@ def interpretar_pedido(
             "avisos_similares": avisos,
             "confianza": analisis["confianza"],
             "correcciones_ortograficas": analisis.get("correcciones_ortograficas", []),
+            "preguntas": analisis.get("preguntas", []),
+            "conversiones": analisis.get("conversiones", []),
         }
 
     if not dudosos and not cerebro:
@@ -961,6 +1189,16 @@ def interpretar_pedido(
         },
     ]
 
+    # Presupuesto P16 Parte D: con usuario identificado manda el tope
+    # (por persona/día, kill switch, cortacircuitos) y el tamaño de entrada.
+    if usuario_modelo is not None:
+        caracteres_entrada = sum(len(str(m.get("content", ""))) for m in mensajes)
+        if not puede_llamar_modelo(config_efectiva, usuario_modelo) or (
+            config_efectiva.max_input_chars
+            and caracteres_entrada > config_efectiva.max_input_chars
+        ):
+            return resultado(analisis["items"], analisis["no_entendidos"], "limite", None)
+
     try:
         timeout_modelo = _timeout_para_modelo(config_efectiva, plazo_segundos, inicio)
         if timeout_modelo < 0.1:
@@ -968,14 +1206,26 @@ def interpretar_pedido(
                 analisis["items"], analisis["no_entendidos"], "respaldo", None
             )
         resultado_modelo = llamar(mensajes, timeout_modelo)
+        registrar_llamada_modelo(
+            config_efectiva,
+            usuario_modelo,
+            fallo_circuito=es_fallo_circuito(
+                latencia_ms=resultado_modelo.get("latencia_ms")
+            ),
+        )
         datos = _extraer_json(str(resultado_modelo.get("texto", "")))
         items_modelo, no_entendidos_modelo = _validar_items_modelo(
             datos, catalogo, permitidos=permitidos
         )
-    except Exception:
+    except Exception as error_modelo:
         # Intencional: cualquier fallo del modelo (red, timeout, JSON
         # roto o forma inválida) deja lo que las reglas lograron. Nunca
         # se usa una salida del modelo que no pasó la validación.
+        registrar_llamada_modelo(
+            config_efectiva,
+            usuario_modelo,
+            fallo_circuito=es_fallo_circuito(error_modelo),
+        )
         return resultado(analisis["items"], analisis["no_entendidos"], "respaldo", None)
 
     metricas = {
@@ -1299,6 +1549,7 @@ def responder_plantilla(texto: str, catalogo: Catalogo, idioma: str = "es") -> s
         fragmento in normalizado
         for fragmento in (
             "para que sirve",
+            "sirve para",
             "para que se usa",
             "para que se utiliza",
             "para que es",
@@ -1541,6 +1792,8 @@ def atender_mensaje(
         "avisos_similares": interpretacion.get("avisos_similares", []),
         "confianza": interpretacion.get("confianza"),
         "correcciones_ortograficas": interpretacion.get("correcciones_ortograficas", []),
+        "preguntas": interpretacion.get("preguntas", []),
+        "conversiones": interpretacion.get("conversiones", []),
     }
 
 
@@ -1685,6 +1938,7 @@ def redactar_respuesta_detallada(
     plazo_segundos: float = PLAZO_MAXIMO_SEGUNDOS,
     ejemplos: list[dict] | None = None,
     catalogo: Catalogo | None = None,
+    usuario_modelo: str | None = None,
 ) -> dict:
     """Arma la respuesta con plantilla; el modelo solo abre si está activado.
 
@@ -1748,15 +2002,36 @@ def redactar_respuesta_detallada(
         },
     ]
 
+    # Presupuesto P16 Parte D: sin cupo (o entrada muy grande) va plantilla.
+    if usuario_modelo is not None:
+        caracteres_entrada = sum(len(str(m.get("content", ""))) for m in mensajes)
+        if not puede_llamar_modelo(config_efectiva, usuario_modelo) or (
+            config_efectiva.max_input_chars
+            and caracteres_entrada > config_efectiva.max_input_chars
+        ):
+            return plantilla()
+
     inicio = time.perf_counter()
     try:
         timeout_modelo = _timeout_para_modelo(config_efectiva, plazo_segundos, inicio)
         if timeout_modelo < 0.1:
             return plantilla()
         resultado_modelo = llamar(mensajes, timeout_modelo)
+        registrar_llamada_modelo(
+            config_efectiva,
+            usuario_modelo,
+            fallo_circuito=es_fallo_circuito(
+                latencia_ms=resultado_modelo.get("latencia_ms")
+            ),
+        )
         frase = " ".join(str(resultado_modelo.get("texto", "")).split())
-    except Exception:
+    except Exception as error_modelo:
         # Mismo criterio que al interpretar: fallo del modelo, plantilla.
+        registrar_llamada_modelo(
+            config_efectiva,
+            usuario_modelo,
+            fallo_circuito=es_fallo_circuito(error_modelo),
+        )
         return plantilla()
 
     if not frase or len(frase.split()) > 25:

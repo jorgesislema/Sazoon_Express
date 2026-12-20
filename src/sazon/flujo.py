@@ -56,16 +56,40 @@ MAX_PASOS = 5
 CIERRE_VENTA = {
     "es": {
         "repartidor": "Nuestro repartidor ya va en camino con tu compra.",
-        "gracias": "¡Gracias por tu compra!",
-        "felices_fiestas": "¡Te deseo felices fiestas!",
-        "regresa": "Regresa cuando quieras, aquí te esperamos.",
+        "gracias": [
+            "¡Gracias por tu compra!",
+            "¡Gracias por preferirnos!",
+            "¡Muchas gracias por su compra!",
+        ],
+        "felices_fiestas": [
+            "¡Te deseo felices fiestas!",
+            "¡Que tengas unas felices fiestas!",
+            "¡Felices fiestas para ti y los tuyos!",
+        ],
+        "regresa": [
+            "Regresa cuando quieras, aquí te esperamos.",
+            "Vuelve cuando quieras, aquí estamos.",
+            "Cuando gustes, aquí te atendemos de nuevo.",
+        ],
         "no_olvides_receta": "No olvides tu receta: {nombre}.",
     },
     "en": {
         "repartidor": "Our delivery rider is on the way with your purchase.",
-        "gracias": "Thank you for your purchase!",
-        "felices_fiestas": "I wish you happy holidays!",
-        "regresa": "Come back whenever you like, we'll be waiting for you.",
+        "gracias": [
+            "Thank you for your purchase!",
+            "Thanks for shopping with us!",
+            "Thank you very much for your order!",
+        ],
+        "felices_fiestas": [
+            "I wish you happy holidays!",
+            "Have a happy holiday season!",
+            "Happy holidays to you and yours!",
+        ],
+        "regresa": [
+            "Come back whenever you like, we'll be waiting for you.",
+            "Come back anytime, we're here for you.",
+            "Whenever you like, we'll be glad to serve you again.",
+        ],
         "no_olvides_receta": "Don't forget your recipe: {nombre}.",
     },
 }
@@ -106,6 +130,8 @@ def texto_insignia_modelo(
             f"{modelo} · {_fmt(latencia, 'ms', 'latency: not available', 'latencia: no disponible')}"
             f" · {_fmt(tokens_seg, 'tok/s', 'tokens: not available', 'tokens: no disponible')}"
         )
+    elif (modo or datos.get("modo")) == "limite":
+        texto = "no model (limit)" if idioma == "en" else "sin modelo (limite)"
     elif (modo or datos.get("modo")) == "respaldo":
         texto = (
             "no model in this reply" if idioma == "en" else "sin modelo en esta respuesta"
@@ -117,20 +143,23 @@ def texto_insignia_modelo(
     return texto
 
 
-def burbujas_cierre_venta(datos_flujo: dict, idioma: str = "es") -> list[str]:
+def burbujas_cierre_venta(datos_flujo: dict, idioma: str = "es", turno: int = 0) -> list[str]:
     """Despedida de la compra confirmada, en el orden pedido por el cliente.
 
     El recordatorio de la receta solo va si el flujo entregó una
-    (con su nombre ya localizado por ``confirmar_compra``).
+    (con su nombre ya localizado por ``confirmar_compra``). Gracias,
+    felices fiestas y regreso rotan por turno (sin azar) para no
+    repetir lo mismo dos veces seguidas.
     """
     if idioma not in TITULOS:
         raise ValueError("El idioma debe ser 'es' o 'en'.")
     textos = CIERRE_VENTA[idioma]
+    indice = (turno or 0) % 3
     burbujas = [
         textos["repartidor"],
-        textos["gracias"],
-        textos["felices_fiestas"],
-        textos["regresa"],
+        textos["gracias"][indice],
+        textos["felices_fiestas"][indice],
+        textos["regresa"][indice],
     ]
     receta = datos_flujo.get("receta") or {}
     if receta.get("nombre"):
