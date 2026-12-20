@@ -314,7 +314,13 @@ def llamar_modelo(
     if max_tokens is not None:
         payload["max_tokens"] = int(max_tokens)
     if reasoning_effort is not None:
-        payload["reasoning_effort"] = reasoning_effort
+        esfuerzo = reasoning_effort
+        # Nebius no acepta «minimal» en modelos instructivos (p. ej. Qwen3
+        # Instruct): el equivalente válido es «none» (sin pensamiento).
+        # SenseNova sí acepta «minimal» tal cual, como hasta ahora.
+        if config.provider == "nebius" and esfuerzo == "minimal":
+            esfuerzo = "none"
+        payload["reasoning_effort"] = esfuerzo
     inicio = time.perf_counter()
     try:
         respuesta = (transporte or _transporte_http)(config, payload, timeout_efectivo)
